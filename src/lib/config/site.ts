@@ -13,7 +13,11 @@ export const SOURCE_KINDS = ["blog", "release", "aggregator", "youtube"] as cons
 export type SourceKind = (typeof SOURCE_KINDS)[number];
 
 export type Source = { id: string; kind: SourceKind; title: string; url: string; topical: boolean };
-export type Course = { title: string; path: string };
+/**
+ * Курс для CTA: страница bigdataschool.ru (решение автора 2026-12-01). replaces — старые пути курсов спутника
+ * (`/courses/x/`), ссылки на них в черновиках и опубликованных постах меняются на url (`sat relink`).
+ */
+export type Course = { title: string; url: string; replaces: string[] };
 /** Раздел официальной документации: версия задана адресом, pages — проверенные пути от base. */
 export type DocSource = { title: string; base: string; pages: string[] };
 export type DocsIndex = {
@@ -201,6 +205,28 @@ function parseAb(ab: Raw): NonNullable<SiteConfig["llm"]["ab"]> {
   return { stages, variants };
 }
 
+const COURSE_PATH = /^\/courses\/[\w-]+\/$/;
+
+/**
+ * `courses[]`: title и url (https, со слэшем). Старая форма `path` (до 0.1.62) — путь от домена сайта: так
+ * остаётся у конфига bds-offers, где домен и есть bigdataschool.ru.
+ */
+function parseCourses(raw: Raw, domain: string): Course[] {
+  return ((raw.courses as Raw[] | undefined) ?? []).map((c) => {
+    const title = String(c.title ?? "");
+    const url = c.url ? String(c.url) : c.path ? `https://${domain}${c.path}` : "";
+    if (!title || !/^https:\/\/[\w.-]+\/courses\/[\w-]+\/$/.test(url))
+      throw new Error(
+        `курс «${title}»: нужен url https://…/courses/<курс>/ со слэшем, а не ${url}`,
+      );
+    const replaces = ((c.replaces as unknown[]) ?? []).map(String);
+    for (const r of replaces)
+      if (!COURSE_PATH.test(r))
+        throw new Error(`курс «${title}»: replaces ${r}, нужен /courses/<курс>/`);
+    return { title, url, replaces };
+  });
+}
+
 export function parseSiteConfig(text: string): SiteConfig {
   const raw = (parse(text) ?? {}) as Raw;
   if (!raw.site?.id || !raw.site.domain) throw new Error("site.id и site.domain обязательны");
@@ -258,7 +284,7 @@ export function parseSiteConfig(text: string): SiteConfig {
     domain: raw.site.domain,
     brand: mode === "offers" && raw.brand === undefined ? null : parseBrand(raw.brand),
     topics: (raw.topics as string[] | undefined) ?? [],
-    courses: (raw.courses as Course[] | undefined) ?? [],
+    courses: parseCourses(raw, raw.site.domain),
     sources,
     docs: parseDocs(raw),
     docsIndex: parseDocsIndex(raw),

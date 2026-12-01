@@ -8,24 +8,17 @@ import type { Db } from "../store/db.ts";
 import { parseVisuals } from "@techfriends-eng/toolkit/visuals";
 import { leadTermsOf, normalizeArticle } from "../article/html.ts";
 import { pickSlot } from "./slot.ts";
+import { courseLinks } from "./courses.ts";
 
-/**
+/*
  * Статья в WordPress сайта через toolkit/wp. Пост создаётся черновиком. При publish.status future
  * черновик, прошедший все проверки, встаёт в расписание WP (ToDo 98, время — publish/slot.ts).
- * Картинки (схемы и превью) — в медиатеку, TODO_IMAGE заменяется адресом. Ссылки на курсы
- * получают UTM. В WP уходит только статья, прошедшая все проверки (ADR 0004, решение автора 21.11):
+ * Картинки (схемы и превью) — в медиатеку, TODO_IMAGE заменяется адресом. Ссылки на курсы ведут на
+ * bigdataschool.ru с UTM (publish/courses.ts). В WP уходит только статья, прошедшая все проверки (ADR 0004, решение автора 21.11):
  * провал не создаёт пост и не обновляет уже созданный, тема дорабатывается или снимается конвейером.
  * Стиль (STYLE_ITEMS линтера) проверяется заново: gates.json мог устареть с прошлого релиза.
  * Повторная публикация обновляет тот же пост (drafts.wp_post_id) и ставит обложку, если она появилась.
  */
-export function withUtm(html: string, domain: string, slug: string): string {
-  const q = new URLSearchParams({ utm_source: "sat", utm_medium: "article", utm_campaign: slug });
-  const re = new RegExp(`href="(https?://${domain.replace(/\./g, "\\.")}/courses/[^"?#]*)"`, "g");
-  return html.replace(
-    re,
-    (_m, url: string) => `href="${url}?${q.toString().replace(/&/g, "&amp;")}"`,
-  );
-}
 
 export function gateNote(report: GatesReport | null): string {
   if (!report) return "<!-- sat: проверки не запускались -->\n";
@@ -142,6 +135,18 @@ export async function unschedulePost(
   if (!res.ok) throw new WpError(`POST posts/${postId} status=draft`, res.status, await res.text());
 }
 
+/** Только тело поста: заголовок, статус и дата остаются как есть (toolkit updateEntry шлёт и заголовок). */
+export async function updateContent(
+  baseUrl: string,
+  creds: WpCredentials,
+  postId: number,
+  html: string,
+  doFetch: typeof fetch = fetch,
+): Promise<void> {
+  const res = await wpRest(baseUrl, creds, "POST", postId, doFetch, { content: html });
+  if (!res.ok) throw new WpError(`POST posts/${postId} content`, res.status, await res.text());
+}
+
 type PublishDeps = {
   db: Db;
   cfg: SiteConfig;
@@ -225,7 +230,7 @@ async function publishOnce(
     html = html.split(`src="TODO_IMAGE/${img.file}"`).join(`src="${uploaded[img.file].url}"`);
     if (preview && img.file === preview.file) featured = uploaded[img.file].id;
   }
-  const content = gateNote(report) + withUtm(html, cfg.domain, slug);
+  const content = gateNote(report) + courseLinks(html, cfg, slug).html;
   const title = titleOf(meta, slug);
   const seo = seoOf(meta);
   // Без mu-плагина WordPress молча выбрасывает поля Yoast: проверяем схему REST до записи (ToDo 99).

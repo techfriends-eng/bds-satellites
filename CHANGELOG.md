@@ -4,6 +4,28 @@
 
 ## [Unreleased]
 
+## [0.1.62] — 2026-12-01
+
+### Изменено
+
+- Курсы — только живые курсы bigdataschool.ru (решение автора 2026-12-01). Страницы курсов спутников устарели:
+  `kafka-school.ru/courses/kafka-integration-developer/` (transactional_outbox, 27.11) — набор с 2021 года, в расписании
+  BDS нет. `courses[]` конфига сайта: `url` (https, со слэшем) и `replaces` (старые пути курсов сайта); старая форма
+  `path` остаётся для bds-offers (домен bigdataschool.ru).
+- UTM курсов: `utm_source=<домен спутника>&utm_medium=satellite&utm_campaign=<slug>` вместо `utm_source=sat`: BDS видит,
+  с какого спутника переход (`publish/courses.ts` `courseLinks`, вместо `withUtm`). Старый путь курса спутника в
+  черновике публикация меняет на курс BDS по `replaces`.
+- Линтер — копия bds-content 0.14.0 (`course_domain`): курс только на bigdataschool.ru. Промпты plan и write, sat-delta
+  п. 6 — курсы bigdataschool.ru.
+
+### Добавлено
+
+- Проверка `courses`: в черновике есть курс, и все курсы из списка сайта. Архивная страница курса BDS отвечает 200,
+  HEAD в `links` её не ловит.
+- `sat relink [--apply]`: ссылки на курсы в постах конвейера (`drafts.wp_post_id`, `sat adopt`) — на курсы BDS с UTM.
+  Без `--apply` отчёт, с ним — запись тела поста (`updateContent`, заголовок и статус не трогает), журнал
+  `stats.relinked`. RUNBOOK §8.
+
 ## [0.1.61] — 2026-12-01
 
 ### Исправлено

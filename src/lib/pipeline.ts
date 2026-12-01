@@ -39,7 +39,8 @@ import {
   TIMER_COMMANDS,
   weekSpent,
 } from "./llm/client.ts";
-import { postGone, publishDraft, trashPost, unschedulePost } from "./publish/wp.ts";
+import { postGone, publishDraft, trashPost, unschedulePost, updateContent } from "./publish/wp.ts";
+import { relink } from "./publish/relink.ts";
 import { manualPath, mediumFeedUrl } from "./research/source.ts";
 import { pick, score } from "./select/rank.ts";
 import { prefilter } from "./select/prefilter.ts";
@@ -759,6 +760,44 @@ async function adoptCommand(db: Db, rest: string[]): Promise<number> {
   return 0;
 }
 
+/** Ссылки на курсы в постах конвейера → курсы bigdataschool.ru (publish/relink.ts). Без --apply — отчёт. */
+async function relinkCommand(
+  db: Db,
+  cfg: SiteConfig,
+  journal: Journal,
+  apply: boolean,
+): Promise<number> {
+  const baseUrl = readSecret("WP_URL");
+  const wp = createWp({ baseUrl });
+  const creds = { username: readSecret("WP_USER"), appPassword: readSecret("WP_APP_PASSWORD") };
+  const rows = await relink(
+    {
+      db,
+      cfg,
+      entry: (id) => wp.getEntryStatus(id, creds),
+      raw: (id) => wp.rawContent(id, creds),
+      write: (id, html) => updateContent(baseUrl, creds, id, html),
+    },
+    apply,
+  );
+  for (const r of rows) console.log(JSON.stringify(r));
+  const written = rows.filter((r) => r.written).map((r) => r.post);
+  const failed = rows.filter((r) => r.error).length;
+  console.log(
+    `${apply ? "записано" : "к замене (сухой прогон)"}: ${apply ? written.length : rows.filter((r) => r.changed).length}` +
+      `, неизвестных курсов: ${rows.reduce((n, r) => n + r.unknown.length, 0)}, ошибок: ${failed}`,
+  );
+  if (apply) {
+    journal.stats.relinked = written;
+    await journal.close(
+      await pgQuery(optionalSecret("SAT_DB_URL")),
+      0,
+      failed ? `relink: ошибок ${failed}` : null,
+    );
+  }
+  return failed ? 1 : 0;
+}
+
 /** Предложение палитры: `--domain` у нового сайта, конфига которого ещё нет в разборе. */
 async function brandSuggest(rest: string[]): Promise<number> {
   const at = rest.indexOf("--domain");
@@ -850,6 +889,7 @@ export async function main(argv: string[]): Promise<number> {
     return 0;
   }
   if (command === "adopt") return adoptCommand(db, rest);
+  if (command === "relink") return relinkCommand(db, cfg, journal, rest.includes("--apply"));
   if (command === "note") {
     // Прогон без работы (пропуск обёрткой): запись в журнал хаба, чтобы сторож видел причину.
     const note = createJournal(db, cfg, "note");

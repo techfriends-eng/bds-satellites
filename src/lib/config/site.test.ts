@@ -4,7 +4,9 @@ import { expandHome, parseSiteConfig } from "./site.ts";
 
 const YAML = `
 site: {id: kafka, domain: kafka-school.ru}\nbrand: {primary: '#2F6F73', accent: '#A9CBD4', background: '#F4F8F9', text: '#232C3D'}
-courses: [{title: DEVKI, path: /courses/apache-kafka-developers/}]
+courses:
+  - {title: DEVKI, url: https://bigdataschool.ru/courses/apache-kafka-developers/, replaces: [/courses/kafka-integration-developer/]}
+  - {title: OLD, path: /courses/old/}
 sources:
   - {id: aiven, kind: blog, title: Aiven, url: "https://aiven.io/blog/feed.xml"}
   - {id: ws, kind: blog, topical: true, url: "https://ws/rss.xml"}
@@ -28,6 +30,15 @@ test("конфиг: источники, выключенные пропущен�
   assert.equal(cfg.select.perRun, 2);
   assert.equal(cfg.publish.status, "draft");
   assert.equal(cfg.bdsBase, "https://bigdataschool.ru");
+  assert.deepEqual(cfg.courses, [
+    {
+      title: "DEVKI",
+      url: "https://bigdataschool.ru/courses/apache-kafka-developers/",
+      replaces: ["/courses/kafka-integration-developer/"],
+    },
+    // Старая форма path — путь от домена сайта (так у bds-offers, где домен bigdataschool.ru).
+    { title: "OLD", url: "https://kafka-school.ru/courses/old/", replaces: [] },
+  ]);
 });
 
 test("конфиг: пустые ключи, повтор источника и неизвестный статус публикации — ошибка", () => {
@@ -83,5 +94,20 @@ test("schedule.day: неизвестный день — ошибка разбо�
         `site: {id: kafka, domain: kafka-school.ru}\nbrand: {primary: '#2F6F73', accent: '#A9CBD4', background: '#F4F8F9', text: '#232C3D'}\nselect: {keywords: [kafka]}\nschedule: {day: среда}\n`,
       ),
     /schedule\.day/,
+  );
+});
+
+test("курсы: url без слэша и кривой replaces — ошибка конфига", () => {
+  const base = "site: {id: k, domain: k.ru}\nmode: offers\nselect: {keywords: [k]}\n";
+  assert.throws(
+    () => parseSiteConfig(`${base}courses: [{title: A, url: https://bigdataschool.ru/courses/a}]`),
+    /со слэшем/,
+  );
+  assert.throws(
+    () =>
+      parseSiteConfig(
+        `${base}courses: [{title: A, url: https://bigdataschool.ru/courses/a/, replaces: [a]}]`,
+      ),
+    /replaces a/,
   );
 });

@@ -63,7 +63,7 @@ def good_html() -> str:
         '<pre class="EnlighterJSRAW" data-enlighter-language="bash"># Kafka 4.3.2, стенд progon\ndocker compose up -d</pre>',
         "<!-- output run.sh -->",
         '<pre class="EnlighterJSRAW" data-enlighter-language="generic">Container started</pre>',
-        f'<p>Разобрать кворум на практике помогает курс <a href="https://{DOMAIN}/courses/apache-kafka-administrator-course/">Администрирование кластера Kafka</a>.</p>',
+        f'<p>Разобрать кворум на практике помогает курс <a href="https://bigdataschool.ru/courses/apache-kafka-administrator-course/">Администрирование кластера Kafka</a>.</p>',
         "&nbsp;",
         "<h2>Референсные ссылки</h2>",
         "<ul><li><a href=\"https://aiven.io/blog/kafka-never-lose-quorum\">Never lose quorum</a></li>"
@@ -121,13 +121,22 @@ class SatLint(unittest.TestCase):
         # Черновики kafka 659 и 699 (18.11): название курса и источника в ссылке, параметры SQL в тексте.
         html = good_html().replace(
             "</p>",
-            ' Разбираем на курсе <a href="https://kafka-school.ru/courses/x/">DEVKI: Apache Kafka</a>.'
+            ' Разбираем на курсе <a href="https://bigdataschool.ru/courses/x/">DEVKI: Apache Kafka</a>.'
             ' Источник <a href="https://dev.to/x">Kafka consumers in production: ordering</a> полезен.'
             " Агрегат вида UPDATE t SET a = a + :amount WHERE id = :id держит строку.</p>", 1)
         self.assertEqual(run(html)["failed_items"], [])
         # Двоеточие в прозе рядом со ссылкой по-прежнему считается.
         bad = good_html().replace("</p>", ' Итог такой: <a href="https://x/">курс</a>.</p>', 1)
         self.assertIn("Двоеточия в теле статьи", run(bad)["failed_items"])
+
+    def test_course_only_on_bigdataschool(self) -> None:
+        # Курсы спутников устарели (kafka-integration-developer с 2021): CTA ведёт на bigdataschool.ru (2026-12-01).
+        old = good_html().replace("https://bigdataschool.ru/courses/", f"https://{DOMAIN}/courses/")
+        res = run(old)
+        self.assertIn("Курсы только на bigdataschool.ru", res["failed_items"])
+        self.assertIn("Текстовая ссылка на курс (A7)", res["failed_items"])
+        no_slash = good_html().replace("apache-kafka-administrator-course/", "apache-kafka-administrator-course")
+        self.assertIn("Внутренние URL со слэшем", run(no_slash)["failed_items"])
 
     def test_post_title_is_checked(self) -> None:
         for title in ("Потеря кворума: разбор", "Потеря кворума — разбор", "Потеря кворума – разбор",

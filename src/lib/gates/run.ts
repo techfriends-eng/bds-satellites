@@ -15,6 +15,7 @@ import { render } from "../prompts/render.ts";
 import type { Style } from "../style/rules.ts";
 import type { Db } from "../store/db.ts";
 import { checkDraft, type StandDeps } from "../stand/check.ts";
+import { coursesListed } from "../publish/courses.ts";
 import { images, links, lint, sourceUse, uniqueness, type Check, type Head } from "./checks.ts";
 
 /**
@@ -113,6 +114,7 @@ export async function gate(deps: GateDeps, draft: Draft, slug: string): Promise<
       known: r.docs,
     }),
     uniqueness: uniqueness(html, others, cfg.gates.maxShingleShare),
+    courses: coursesListed(html, cfg),
   };
   const issues = await review(deps, html, r.docs, draft.candidate_id);
   const high = issues.filter((i) => i.severity === "high").length;
