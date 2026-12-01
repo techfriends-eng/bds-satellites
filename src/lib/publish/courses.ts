@@ -12,9 +12,9 @@ export const UTM_MEDIUM = "satellite";
 const esc = (s: string) => s.replace(/\./g, "\\.");
 const unesc = (s: string) => s.replace(/&amp;|&#0?38;/g, "&");
 
-/** Путь курса в виде `/courses/x/`: без query, якоря и с одним слэшем на конце. */
-export function coursePath(url: string): string {
-  return new URL(unesc(url)).pathname.replace(/\/+$/, "") + "/";
+/** Путь курса в виде `/courses/x/`: без query, якоря и с одним слэшем на конце. Относительный — от `base`. */
+export function coursePath(url: string, base = `https://${COURSE_HOST}`): string {
+  return new URL(unesc(url), base).pathname.replace(/\/+$/, "") + "/";
 }
 
 export function courseUtm(url: string, domain: string, slug: string): string {
@@ -45,11 +45,12 @@ export function courseLinks(html: string, cfg: SiteConfig, slug: string): Course
   const replaced: CourseLinks["replaced"] = [];
   const unknown: string[] = [];
   const re = new RegExp(
-    `href="(https?://(?:www\\.)?(${esc(cfg.domain)}|${esc(COURSE_HOST)})/courses/[^"]*)"`,
+    `href="((?:https?://(?:www\\.)?(${esc(cfg.domain)}|${esc(COURSE_HOST)}))?/courses/[^"]*)"`,
     "g",
   );
-  const out = html.replace(re, (m, url: string, host: string) => {
-    const path = coursePath(url);
+  // Относительный `/courses/x/` (host не пойман) — курс самого спутника (spark 9220).
+  const out = html.replace(re, (m, url: string, host: string | undefined) => {
+    const path = coursePath(url, `https://${cfg.domain}`);
     let target: string;
     if (host === COURSE_HOST) target = `https://${COURSE_HOST}${path}`;
     else {
@@ -69,11 +70,13 @@ export function courseLinks(html: string, cfg: SiteConfig, slug: string): Course
 /** Проверка черновика: курсы только из списка сайта (живые курсы BDS), а не архивные или выдуманные. */
 export function coursesListed(html: string, cfg: SiteConfig): { ok: boolean; detail: string } {
   const listed = new Set(cfg.courses.map((c) => coursePath(c.url)));
-  const found = [...html.matchAll(/href="(https?:\/\/[^"]*\/courses\/[^"]*)"/g)].map((m) =>
+  const base = `https://${cfg.domain}`;
+  const found = [...html.matchAll(/href="((?:https?:\/\/[^"]*)?\/courses\/[^"]*)"/g)].map((m) =>
     unesc(m[1]),
   );
   const bad = found.filter(
-    (u) => new URL(u).hostname.replace(/^www\./, "") !== COURSE_HOST || !listed.has(coursePath(u)),
+    (u) =>
+      new URL(u, base).hostname.replace(/^www\./, "") !== COURSE_HOST || !listed.has(coursePath(u)),
   );
   return {
     ok: found.length > 0 && bad.length === 0,

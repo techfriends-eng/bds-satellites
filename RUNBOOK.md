@@ -146,7 +146,7 @@ selfcheck, smoke). Откат — прежний тег в `package.json` сай
 `courses`, его путь BDS дописать в `replaces` замены и запустить `sat relink`. Посты конвейера со старыми
 ссылками: `sat relink` — отчёт (пост, было → стало, неизвестные курсы), `sat relink --apply` — запись тела поста
 (заголовок и статус не трогает), итог в журнале хаба `stats.relinked`. Только посты из `drafts.wp_post_id` и
-`sat adopt`: старые посты сайта не трогаются.
+`sat adopt`: старые посты сайта не трогаются. Пост аккаунта конвейера вне state.db — `sat relink --post <id,…>`.
 
 A/B моделей черновика (секция `llm.ab` в `site.yaml`, ADR 0002 §2): раз в неделю `sat ab-report` на каждом
 сайте. Темы делятся поровну, вариант темы не меняется. Откат на запасную модель виден в `llm_calls.model`.
@@ -211,7 +211,7 @@ ops/new-site.sh python python-school.ru fri ../bds-sat-python   # тонкий �
 scripts/sat.mjs gates 13                      # шаг по одному кандидату (id из state.db)
 scripts/sat.mjs sync                          # переписать журнал хаба по всем черновикам
 scripts/sat.mjs adopt 9183 https://… Заголовок  # старый пост WP переделать по новым правилам (ToDo 97)
-scripts/sat.mjs relink [--apply]              # курсы в постах конвейера → bigdataschool.ru с UTM
+scripts/sat.mjs relink [--apply] [--post id,…]           # курсы в постах конвейера → bigdataschool.ru с UTM
 scripts/sat.mjs ab-report                     # итог A/B моделей черновика по вариантам
 scripts/sat.mjs brand-check                   # brand против цветов главной сайта
 scripts/sat.mjs brand-suggest --domain x.ru   # предложение палитры нового сайта

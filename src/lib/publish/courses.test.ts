@@ -40,6 +40,12 @@ test("курс BDS: https, слэш, UTM; повторный вызов ниче
   assert.equal(courseLinks(once, cfg, "s1").html, once);
 });
 
+test("относительный /courses/ — курс спутника, меняется по replaces (spark 9220)", () => {
+  const r = courseLinks('<a href="/courses/kafka-integration-developer/">к</a>', cfg, "s1");
+  assert.equal(r.html, `<a href="${DEVKI}${UTM}">к</a>`);
+  assert.equal(coursesListed('<a href="/courses/apache-kafka-developers/">к</a>', cfg).ok, false);
+});
+
 test("неизвестный курс спутника остаётся как был и попадает в отчёт", () => {
   const html = '<a href="https://kafka-school.ru/courses/unknown/">к</a>';
   const r = courseLinks(html, cfg, "s1");
@@ -102,4 +108,10 @@ test("relink: посты конвейера, сухой прогон не пиш
   assert.ok(bodies[101].includes(`${DEVKI}?utm_source=kafka-school.ru`));
   assert.ok(bodies[101].includes("utm_campaign=p101"));
   assert.deepEqual(await relink(deps, true), []);
+  // --post: пост аккаунта конвейера вне state.db.
+  bodies[200] = '<a href="https://kafka-school.ru/courses/apache-kafka-developers/">к</a>';
+  assert.deepEqual(
+    (await relink(deps, true, [200, 101])).map((r) => r.post),
+    [200],
+  );
 });
