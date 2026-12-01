@@ -11,8 +11,11 @@ test("сайт и домен заданы", () => {
   assert.equal(raw.site.domain, "__DOMAIN__");
 });
 
-test("курсы — пути сайта со слэшем на конце (Style Guide п. 12)", () => {
-  for (const c of raw.courses ?? []) assert.match(c.path, /^\/courses\/[\w-]+\/$/, c.title);
+test("курсы — страницы bigdataschool.ru со слэшем, replaces — пути /courses/<курс>/ (решение автора 2026-12-01)", () => {
+  for (const c of raw.courses ?? []) {
+    assert.match(c.url, /^https:\/\/bigdataschool\.ru\/courses\/[\w-]+\/$/, c.title);
+    for (const r of c.replaces ?? []) assert.match(r, /^\/courses\/[\w-]+\/$/, c.title);
+  }
 });
 
 test("источники: уникальные id, URL https, у youtube — channel_id", () => {

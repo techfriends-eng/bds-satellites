@@ -14,22 +14,12 @@ import {
   seoOf,
   trashPost,
   unschedulePost,
-  withUtm,
   yoastMeta,
 } from "./wp.ts";
 
 const cfg = parseSiteConfig(
   "site: {id: kafka, domain: kafka-school.ru}\nbrand: {primary: '#2F6F73', accent: '#A9CBD4', background: '#F4F8F9', text: '#232C3D'}\nselect: {keywords: [kafka]}\npublish: {categories: [127]}\n",
 );
-
-test("UTM только на курсы своего сайта", () => {
-  const html =
-    '<a href="https://kafka-school.ru/courses/apache-kafka-developers/">к</a> <a href="https://kafka.apache.org/x">д</a>';
-  assert.equal(
-    withUtm(html, "kafka-school.ru", "s1"),
-    '<a href="https://kafka-school.ru/courses/apache-kafka-developers/?utm_source=sat&amp;utm_medium=article&amp;utm_campaign=s1">к</a> <a href="https://kafka.apache.org/x">д</a>',
-  );
-});
 
 test("комментарий о провале: проверки и high-замечания, без «--» внутри комментария", () => {
   const note = gateNote({
@@ -81,7 +71,7 @@ function setup() {
   mkdirSync(join(dir, ".work"), { recursive: true });
   writeFileSync(
     join(dir, "s1.html"),
-    '<p>Лид <a href="https://kafka-school.ru/courses/x/">курс</a></p>\n<img class="aligncenter size-full" src="TODO_IMAGE/s1_scheme1.jpg" alt="схема" />\n',
+    '<p>Лид <a href="https://bigdataschool.ru/courses/x/">курс</a></p>\n<img class="aligncenter size-full" src="TODO_IMAGE/s1_scheme1.jpg" alt="схема" />\n',
   );
   writeFileSync(
     join(dir, "s1_meta.md"),
@@ -121,7 +111,11 @@ test("публикация: картинки в медиатеку, превью
     }) => {
       calls.push(`create ${i.status} featured=${i.featuredMedia} cat=${i.categories}`);
       assert.ok(i.contentHtml.includes('src="https://kafka-school.ru/wp-content/s1_scheme1.jpg"'));
-      assert.ok(i.contentHtml.includes("utm_campaign=s1"));
+      assert.ok(
+        i.contentHtml.includes(
+          "bigdataschool.ru/courses/x/?utm_source=kafka-school.ru&amp;utm_medium=satellite&amp;utm_campaign=s1",
+        ),
+      );
       return { id: 9200, link: "https://kafka-school.ru/?p=9200", slug: "s1", status: "draft" };
     },
     updateEntry: async (id: number, i: { featuredMedia?: number }) => {

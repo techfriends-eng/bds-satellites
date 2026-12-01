@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Форк: techfriends-eng/bds-content@fdc72be, lint/content_lint.py
+"""Форк: techfriends-eng/bds-content@0a72416, lint/content_lint.py
 Общий линтер контента BDS с профилями wiki, blog и sat (bds-content ADR 0001, п. 2).
 
 Источник — techfriends-eng/bds-content, lint/content_lint.py. Проекты держат копию с шапкой форка
@@ -11,7 +11,7 @@ rules/content-rules.md этого репо.
 Профили. wiki — Wiki-статья (wiki_articles/, плагин bds-wiki). blog — статья блога (blog_articles/,
 плагин bds-article): объём от 1800 слов, референсы на H2, лид не сверяется с заголовком Gutenberg,
 обязательны таблица сравнения и баннер github_banner. sat — статья сайта-спутника (bds-satellites):
-каталог черновика и домен сайта через --dir и --domain, баннеров нет (CTA — текстовая ссылка на курс),
+каталог черновика и домен сайта через --dir и --domain, баннеров нет (CTA — текстовая ссылка на курс bigdataschool.ru),
 ссылки на блог BDS не нужны, строгий стиль (двоеточия, тире, заголовок, «подготовка статьи»).
 Всё, чего нет в профиле, общее.
 
@@ -68,7 +68,7 @@ PROFILES = {
         "require_github": True,
         "meta_status": True,       # «Статус» и «Дата сдачи»: квота месяца и сигнал wiki_visualizer
     },
-    # Спутники: блог без баннеров и без ссылок на bigdataschool.ru; CTA — ссылка на курс сайта.
+    # Спутники: блог без баннеров и без ссылок на блог и Wiki bigdataschool.ru; CTA — ссылка на курс bigdataschool.ru.
     "sat": {
         "dir": ".",
         "words": (1500, 2600),
@@ -82,7 +82,8 @@ PROFILES = {
         "meta_status": False,
         "cbanners": 0,
         "require_blog_link": False,
-        "course_on_domain": True,  # ссылка на курс ведёт на домен сайта (--domain)
+        # Курсы спутников — на bigdataschool.ru: свои страницы курсов спутников устарели (решение автора 2026-12-01)
+        "course_domain": "bigdataschool.ru",
         "ban_preparation": True,
         "strict_title": True,      # заголовок поста и SEO Title без двоеточия и тире
         "seo_fields": True,        # Description и Keywords: Yoast и метки WP
@@ -407,14 +408,19 @@ def check_style(html: str, report: Report) -> None:
 def check_links(html: str, report: Report) -> None:
     urls = re.findall(r'href="([^"]+)"', html)
     internal = [u for u in urls if DOMAIN in u]
-    no_slash = [u for u in internal if not u.endswith("/")]
+    course_domain = PROFILE.get("course_domain")
+    courses = [u for u in urls if "/courses/" in u and (not course_domain or f"//{course_domain}/" in u)]
+    extra = [c for c in courses if c not in internal] if course_domain else []
+    no_slash = [u for u in internal + extra if not u.endswith("/")]
     report.check(not no_slash, "Внутренние URL со слэшем", f"{len(internal)} внутренних", f"{no_slash}")
 
     if PROFILE.get("require_blog_link", True):
         report.check(any("/blog/" in u for u in urls), "Ссылка на статью блога (A7)", "есть", "не найдена")
-    on_domain = PROFILE.get("course_on_domain", False)
-    report.check(any("/courses/" in u and (not on_domain or DOMAIN in u) for u in urls),
-                 "Текстовая ссылка на курс (A7)", "есть", "не найдена")
+    report.check(bool(courses), "Текстовая ссылка на курс (A7)", "есть",
+                 f"не найдена{f' (курс на {course_domain})' if course_domain else ''}")
+    if course_domain:
+        foreign = [u for u in urls if "/courses/" in u and u not in courses]
+        report.check(not foreign, f"Курсы только на {course_domain}", "да", f"{foreign}")
 
     # Прямых ссылок на Wiki нет в обоих профилях: термины подсвечивает плагин Encyclopedia.
     wiki_links = [u for u in internal if "/wiki/" in u]

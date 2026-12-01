@@ -9,6 +9,9 @@ mode: site
 
 topics: []
 
+# Курсы — живые курсы bigdataschool.ru (с датой в https://bigdataschool.ru/courses/, не архив), решение автора 2026-12-01.
+# - { title: "DEVKI: Apache Kafka для инженеров данных", url: https://bigdataschool.ru/courses/apache-kafka-developers/,
+#     replaces: [/courses/apache-kafka-developers/] }   # replaces — старые пути курсов сайта, их меняет sat relink
 courses: []
 
 # kind: blog | release | aggregator | youtube; topical — лента целиком по теме; enabled: false — выключен.

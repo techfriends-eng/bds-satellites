@@ -26,7 +26,7 @@ export function render(
   const values: Record<string, string> = {
     domain: cfg.domain,
     topics: cfg.topics.map((t) => `- ${t}`).join("\n"),
-    courses: cfg.courses.map((c) => `- ${c.title} — https://${cfg.domain}${c.path}`).join("\n"),
+    courses: cfg.courses.map((c) => `- ${c.title} — ${c.url}`).join("\n"),
     images: cfg.stand.images.join(", ") || "нет",
     docs_index:
       cfg.docs
