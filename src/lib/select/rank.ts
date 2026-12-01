@@ -4,6 +4,9 @@ import { parseJson, type Llm } from "../llm/client.ts";
 import { render } from "../prompts/render.ts";
 import { nowIso, type Db } from "../store/db.ts";
 
+/** Оценка пачки — JSON-массив; рассуждение входит в тот же потолок (как у плана, python 1854). */
+export const SELECT_MAX_TOKENS = 32_000;
+
 /** Отбор через LLM: оценка пула один раз на кандидата и добор тем до select.perRun. */
 
 const BATCH = 40;
@@ -34,7 +37,7 @@ export async function score(
       summary: stripHtml(r.summary).replace(/\s+/g, " ").slice(0, 500),
     }));
     const { system, user } = render(promptsDir, "select", cfg, { items: JSON.stringify(items) });
-    const answer = parseJson<Scored[]>(await llm.ask("select", system, user, 8000));
+    const answer = parseJson<Scored[]>(await llm.ask("select", system, user, SELECT_MAX_TOKENS));
     const known = new Set(chunk.map((r) => r.id));
     const at = nowIso();
     for (const a of answer) {
