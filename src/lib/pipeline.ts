@@ -766,6 +766,7 @@ async function relinkCommand(
   cfg: SiteConfig,
   journal: Journal,
   apply: boolean,
+  extra: number[],
 ): Promise<number> {
   const baseUrl = readSecret("WP_URL");
   const wp = createWp({ baseUrl });
@@ -779,6 +780,7 @@ async function relinkCommand(
       write: (id, html) => updateContent(baseUrl, creds, id, html),
     },
     apply,
+    extra,
   );
   for (const r of rows) console.log(JSON.stringify(r));
   const written = rows.filter((r) => r.written).map((r) => r.post);
@@ -889,7 +891,11 @@ export async function main(argv: string[]): Promise<number> {
     return 0;
   }
   if (command === "adopt") return adoptCommand(db, rest);
-  if (command === "relink") return relinkCommand(db, cfg, journal, rest.includes("--apply"));
+  if (command === "relink") {
+    const at = rest.indexOf("--post");
+    const extra = at >= 0 ? (rest[at + 1] ?? "").split(",").map(Number).filter(Boolean) : [];
+    return relinkCommand(db, cfg, journal, rest.includes("--apply"), extra);
+  }
   if (command === "note") {
     // Прогон без работы (пропуск обёрткой): запись в журнал хаба, чтобы сторож видел причину.
     const note = createJournal(db, cfg, "note");

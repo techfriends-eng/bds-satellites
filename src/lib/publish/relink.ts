@@ -7,6 +7,7 @@ import { postGone } from "./wp.ts";
  * `sat relink [--apply]`: ссылки на курсы в постах конвейера (drafts.wp_post_id и sat adopt) — на курсы
  * bigdataschool.ru с UTM (решение автора 2026-12-01). Только посты конвейера: старые посты сайта не трогаем.
  * Без --apply — только отчёт. Тело берётся из WP (`content.raw`), а не из черновика: автор мог править пост.
+ * `extra` (`--post 1,2`) — посты аккаунта конвейера, которых нет в state.db (kafka 9184: state пересоздан).
  */
 export type RelinkDeps = {
   db: Db;
@@ -36,9 +37,14 @@ export function relinkPosts(db: Db): number[] {
   return rows.map((r) => r.id);
 }
 
-export async function relink(deps: RelinkDeps, apply: boolean): Promise<RelinkRow[]> {
+export async function relink(
+  deps: RelinkDeps,
+  apply: boolean,
+  extra: number[] = [],
+): Promise<RelinkRow[]> {
   const out: RelinkRow[] = [];
-  for (const id of relinkPosts(deps.db)) {
+  const ids = [...new Set([...relinkPosts(deps.db), ...extra])].sort((a, b) => a - b);
+  for (const id of ids) {
     try {
       const e = await deps.entry(id);
       if (e.status === "trash") continue;
