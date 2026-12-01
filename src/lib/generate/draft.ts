@@ -29,6 +29,9 @@ export const DOC_LIMIT = 30_000;
 export const ARTICLE_MAX_TOKENS = 64_000;
 // Час доклада — около 10 тыс. слов с кодом с экрана; у Gemini 2.5 рассуждение входит в тот же потолок.
 export const VIDEO_MAX_TOKENS = 32_000;
+// План — короткий JSON, но рассуждение входит в тот же потолок: qwen3.8-flash (A/B) съел 7723 из 8000,
+// и ответ обрезался (python 1854, 01.12). Обрезанный ответ на запасную модель не уходит.
+export const PLAN_MAX_TOKENS = 32_000;
 
 export type Plan = {
   verdict: "take" | "skip";
@@ -195,7 +198,7 @@ export async function writeDraft(deps: DraftDeps, row: Candidate): Promise<strin
       content_rules: style.contentRules,
       sat_delta: style.satDelta,
     });
-    const plan = parseJson<Plan>(await llm.ask("plan", p.system, p.user, 8000, row.id));
+    const plan = parseJson<Plan>(await llm.ask("plan", p.system, p.user, PLAN_MAX_TOKENS, row.id));
     if (plan.verdict !== "take") {
       db.prepare("UPDATE candidates SET status = 'rejected', score_reason = ? WHERE id = ?").run(
         `план: ${plan.why ?? ""}`.slice(0, 500),
