@@ -25,6 +25,8 @@ import { images, links, lint, sourceUse, uniqueness, type Check, type Head } fro
  */
 export type Issue = {
   kind?: string;
+  /** error — текст надо менять; ok — проверка сама пришла к «верно / согласуется», замечание отбрасывается. */
+  verdict?: string;
   severity: string;
   quote: string;
   problem: string;
@@ -73,9 +75,62 @@ export async function review(
   const issues =
     parseJson<{ issues?: Issue[] }>(await deps.llm.ask("review", system, user, 24_000, candidateId))
       .issues ?? [];
-  // Без типа или с чужим типом — серьёзно: сбой формата ответа не должен давать PASS.
-  for (const i of issues) i.severity = KIND_SEVERITY[i.kind ?? ""] ?? "high";
+  await classify(deps, issues, candidateId);
+  for (const i of issues) {
+    // Без типа или с чужим типом (и после переспроса) — серьёзно: сбой формата не должен давать PASS.
+    i.severity = KIND_SEVERITY[i.kind ?? ""] ?? "high";
+    // Проверка сама написала «согласуется / верно / оставить»: замечание в отчёте остаётся, но не валит и
+    // не идёт в правку (kafka 562, 659, spark 623, python 1889, 2421: прогоны 26.11–02.12).
+    if (i.verdict === "ok" || (i.verdict !== "error" && selfDismissed(i))) i.severity = "none";
+  }
   return issues;
+}
+
+/** Замечания без типа или с чужим типом — один короткий переспрос: тип и вердикт по тексту замечания. */
+async function classify(deps: GateDeps, issues: Issue[], candidateId: number): Promise<void> {
+  const unknown = issues.flatMap((i, n) => (i.kind && i.kind in KIND_SEVERITY ? [] : [n]));
+  if (!unknown.length) return;
+  const { system, user } = render(deps.promptDirs, "review-kind", deps.cfg, {
+    issues: JSON.stringify(
+      unknown.map((n) => ({
+        i: n,
+        kind: issues[n].kind ?? null,
+        quote: issues[n].quote,
+        problem: issues[n].problem,
+        fix: issues[n].fix ?? "",
+      })),
+      null,
+      1,
+    ),
+  });
+  let answer: { i?: number; kind?: string; verdict?: string }[] = [];
+  try {
+    answer =
+      parseJson<{ issues?: typeof answer }>(
+        await deps.llm.ask("review", system, user, 4_000, candidateId),
+      ).issues ?? [];
+  } catch {
+    return; // переспрос не удался — замечания без типа остаются high
+  }
+  for (const a of answer) {
+    if (a.i === undefined || !unknown.includes(a.i)) continue;
+    if (a.kind && a.kind in KIND_SEVERITY) issues[a.i].kind = a.kind;
+    if (a.verdict === "ok" || a.verdict === "error") issues[a.i].verdict = a.verdict;
+  }
+}
+
+/**
+ * Замечание, которое проверка сама закрыла: в problem или fix «замечания нет», «оставить как есть», «скорее
+ * нюанс», и нет поворота к настоящей ошибке («однако», «но», «проблема в другом»). Страховка на ответ без verdict.
+ */
+export function selfDismissed(i: Issue): boolean {
+  const text = `${i.problem} ${i.fix ?? ""}`.toLowerCase();
+  const closed =
+    /замечани[ея] (нет|не нужно|снять|можно снять)|оставить как есть|формулировка допустима|скорее нюанс|это приемлемо|исправлять не нужно|править не нужно/.test(
+      text,
+    );
+  const turn = /однако|(^|[\s,;])но\s|проблема в другом|при этом|кроме того/.test(text);
+  return closed && !turn;
 }
 
 export async function gate(deps: GateDeps, draft: Draft, slug: string): Promise<GatesReport> {
@@ -118,7 +173,11 @@ export async function gate(deps: GateDeps, draft: Draft, slug: string): Promise<
   };
   const issues = await review(deps, html, r.docs, draft.candidate_id);
   const high = issues.filter((i) => i.severity === "high").length;
-  checks.review = { ok: high === 0, detail: `замечаний ${issues.length}, high ${high}` };
+  const dropped = issues.filter((i) => i.severity === "none").length;
+  checks.review = {
+    ok: high === 0,
+    detail: `замечаний ${issues.length}, high ${high}${dropped ? `, снято самой проверкой ${dropped}` : ""}`,
+  };
   const ok = Object.values(checks).every((c) => c.ok);
   const report: GatesReport = { ok, checks, review: issues };
   writeFileSync(join(paths.work, "gates.json"), JSON.stringify(report, null, 1));
@@ -188,7 +247,7 @@ export async function reviseOnce(
   const { system, user } = render(deps.promptDirs, "revise", deps.cfg, {
     lint: failedChecks || "- нет",
     issues: JSON.stringify(
-      [...extra, ...report.review.filter((i) => i.severity !== "low")],
+      [...extra, ...report.review.filter((i) => i.severity === "high" || i.severity === "medium")],
       null,
       1,
     ),

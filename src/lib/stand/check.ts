@@ -27,6 +27,24 @@ function brief(results: RunResults): string {
     .join("\n\n");
 }
 
+/**
+ * Строки run.sh, которые запускают файл с собственным местом вывода, убираются: такой файл запускает раннер
+ * сам, один раз, после run.sh. Комментарии не трогаем.
+ */
+export function runOnce(runSh: string, outputs: string[]): { body: string; removed: string[] } {
+  const names = outputs.filter((n) => n !== "run.sh");
+  const removed = new Set<string>();
+  const lines = runSh.split("\n").filter((line) => {
+    if (line.trim().startsWith("#")) return true;
+    const hit = names.find((n) =>
+      new RegExp(`(^|[\\s/'"])${n.replace(/[.]/g, "\\.")}($|[\\s'";|&)])`).test(line),
+    );
+    if (hit) removed.add(hit);
+    return !hit;
+  });
+  return { body: lines.join("\n"), removed: [...removed] };
+}
+
 export async function checkDraft(
   deps: StandDeps,
   draft: { candidate_id: number; dir: string },
@@ -47,13 +65,15 @@ export async function checkDraft(
       log.push({ attempt, error: `нет run.sh или плохие имена: ${bad.join(", ")}` });
       break;
     }
-    // Файл с собственным местом вывода запускает раннер; если run.sh тоже его зовёт, вывод будет со второго запуска.
-    const twice = outputs.filter(
-      (n) =>
-        n !== "run.sh" &&
-        new RegExp(`\\b${n.replace(/[.]/g, "\\.")}\\b`).test(parsed.files.get("run.sh")!),
-    );
-    if (twice.length) log.push({ attempt, warning: `run.sh сам запускает ${twice.join(", ")}` });
+    // Файл с собственным местом вывода запускает раннер. Если run.sh тоже его зовёт, файл идёт дважды
+    // на одних данных: kafka 659 (26 записей → 52 в партициях), 654, 746, 562 (прогоны 26.11–02.12).
+    // Такие строки убираем из run.sh до прогона, и в статье run.sh тоже без них.
+    const once = runOnce(parsed.files.get("run.sh")!, outputs);
+    if (once.removed.length) {
+      html = setFile(html, "run.sh", once.body);
+      parsed.files.set("run.sh", once.body);
+      log.push({ attempt, warning: `из run.sh убран запуск ${once.removed.join(", ")}` });
+    }
     results = runStand(
       join(cfg.stand.base, project),
       project,
