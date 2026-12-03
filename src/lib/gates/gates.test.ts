@@ -16,6 +16,7 @@ import {
   REWORK_ISSUE,
   reviseOnce,
   rework,
+  selfDismissed,
   type GateDeps,
 } from "./run.ts";
 
@@ -136,6 +137,62 @@ test("серьёзность ставит код по типу замечани�
     ["high", "high"],
   );
   assert.equal(rep2.checks.review.ok, false);
+});
+
+test("проверка: verdict ok и «оставить как есть» не валят, без типа — переспрос", async () => {
+  const html = `<p>лид</p>\n${pre("bash", "# run.sh\necho")}\n<!-- output run.sh -->\n${pre("generic", "ok")}`;
+  const { db, dir } = setup(html);
+  const first = {
+    issues: [
+      { kind: "output_mismatch", verdict: "ok", quote: "q", problem: "это согласуется с выводом" },
+      { kind: "unsupported_fact", quote: "q", problem: "верно", fix: "Оставить как есть." },
+      { quote: "q", problem: "скорее нюанс про один клиент" },
+      { quote: "q", problem: "в тексте 24 кадра, в выводе 25" },
+      { kind: "output_mismatch", verdict: "error", quote: "q", problem: "в тексте 3, в выводе 5" },
+    ],
+  };
+  const second = {
+    issues: [
+      { i: 2, kind: "broader_than_measured", verdict: "ok" },
+      { i: 3, kind: "output_mismatch", verdict: "error" },
+    ],
+  };
+  const answers = [JSON.stringify(first), JSON.stringify(second)];
+  const d = deps(db, {});
+  const asked: string[] = [];
+  d.llm.ask = async (_stage, _system, user) => {
+    asked.push(String(user));
+    return answers.shift() ?? "";
+  };
+  const rep = await gate(d, { candidate_id: 5, dir }, "s1");
+  assert.equal(asked.length, 2, "один переспрос");
+  assert.match(asked[1], /скорее нюанс/);
+  assert.ok(!asked[1].includes("в тексте 3"), "замечание с типом не переспрашивается");
+  assert.deepEqual(
+    rep.review.map((i) => i.severity),
+    ["none", "none", "none", "high", "high"],
+  );
+  assert.equal(rep.checks.review.detail, "замечаний 5, high 2, снято самой проверкой 3");
+});
+
+test("selfDismissed: «оставить» без поворота — снято, с «однако» — нет", () => {
+  assert.equal(
+    selfDismissed({ severity: "", quote: "", problem: "Формулировка допустима." }),
+    true,
+  );
+  assert.equal(
+    selfDismissed({
+      severity: "",
+      quote: "",
+      problem: "Это согласуется, однако в тексте 24, а в выводе 25.",
+      fix: "Оставить как есть первую часть",
+    }),
+    false,
+  );
+  assert.equal(
+    selfDismissed({ severity: "", quote: "", problem: "в тексте 24, в выводе 25" }),
+    false,
+  );
 });
 
 test("проверки: линтер оформления и смысловая проверка дают провал, отчёт в .work, статус gate_failed", async () => {

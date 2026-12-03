@@ -13,7 +13,7 @@ import { test } from "node:test";
 import { parseSiteConfig } from "../config/site.ts";
 import type { Llm } from "../llm/client.ts";
 import { openState } from "../store/db.ts";
-import { checkDraft } from "./check.ts";
+import { checkDraft, runOnce } from "./check.ts";
 import { clearWork, commandFor, runStand, shellExec, type Exec } from "./runner.ts";
 
 const ROOT = join(import.meta.dirname, "..", "..", "..");
@@ -145,4 +145,24 @@ test("раннер: *.py командой сайта stand.pyRun, без неё 
   );
   assert.equal(commandFor("t.py", work), "python3 t.py");
   assert.equal(commandFor("run.sh", work, "x {file}"), "bash run.sh");
+});
+
+test("runOnce: run.sh не запускает файлы со своим местом вывода, комментарии и прочее остаются", () => {
+  const runSh = [
+    "#!/usr/bin/env bash",
+    "# run.sh · Kafka 4.3.2 · producer.py и consumer.py запускает раннер",
+    "docker compose up -d",
+    ".venv/bin/pip install -q -r requirements.txt",
+    ".venv/bin/python producer.py",
+    "python3 setup_topics.py",
+    "docker compose exec -T spark spark-submit /work/consumer.py",
+    "echo done",
+  ].join("\n");
+  const r = runOnce(runSh, ["run.sh", "producer.py", "consumer.py", "requirements.txt.py"]);
+  assert.deepEqual(r.removed, ["producer.py", "consumer.py"]);
+  assert.ok(r.body.includes("producer.py и consumer.py запускает раннер"));
+  assert.ok(r.body.includes("setup_topics.py"));
+  assert.ok(!r.body.includes(".venv/bin/python producer.py"));
+  assert.ok(!r.body.includes("/work/consumer.py"));
+  assert.equal(runOnce("echo x", ["run.sh"]).removed.length, 0);
 });
