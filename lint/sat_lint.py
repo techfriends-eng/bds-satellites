@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Форк: techfriends-eng/bds-content@0a72416, lint/content_lint.py
+"""Форк: techfriends-eng/bds-content@6d745a5, lint/content_lint.py
 Общий линтер контента BDS с профилями wiki, blog и sat (bds-content ADR 0001, п. 2).
 
 Источник — techfriends-eng/bds-content, lint/content_lint.py. Проекты держат копию с шапкой форка
@@ -71,8 +71,9 @@ PROFILES = {
     # Спутники: блог без баннеров и без ссылок на блог и Wiki bigdataschool.ru; CTA — ссылка на курс bigdataschool.ru.
     "sat": {
         "dir": ".",
-        "words": (1500, 2600),
-        "words_hard": 2600,        # у спутников граница жёсткая, выше неё провал
+        # Цель писателя 1500 слов, недобор до 5% допустим, перебор не важен (решение автора 2026-12-04).
+        "words": (1425, None),
+        "words_hard": None,
         "colon_limit": 0,          # строгий стиль спутников, задача 92: служебные двоеточия не в счёт
         "refs_tag": "h2",
         "gutenberg_lead": False,
@@ -435,8 +436,9 @@ def check_links(html: str, report: Report) -> None:
     body = re.split(re.escape(refs_head), html)[0]
     external_in_body = [u for u in re.findall(r'href="(https?://[^"]+)"', body)
                         if DOMAIN not in u and "bigdataschool.ru" not in u]
-    report.check(bool(external_in_body), "Внешняя ссылка в теле статьи (A7.2)",
-                 f"{len(external_in_body)} шт", "все внешние ссылки только в референсах")
+    report.check(bool(external_in_body), "Внешняя ссылка в теле статьи, минимум одна (A7.2)",
+                 f"{len(external_in_body)} шт",
+                 "в тексте до референсов нет ни одной: добавь ссылку на документацию или исходник")
 
     anchors = re.findall(r"<a href=\"[^\"]+\">(.*?)</a>", html, flags=re.S)
     weak = [a for a in anchors if re.sub(r"<[^>]+>", "", a).strip().lower() in
