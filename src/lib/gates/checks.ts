@@ -40,7 +40,20 @@ export function lint(
   const failed = report.failed_items ?? [];
   // Провалы стиля — с цитатами: переписыванию нужно видеть, какие именно двоеточия убрать.
   const style = report.style_failed ?? [];
-  const other = failed.filter((f) => !style.some((s) => s.startsWith(`${f}:`)));
+  // Правке нужны числа и ключ: «Объём 1500-2600 слов» без счёта — и модель недобирает 2 слова
+  // (kafka 654: 1498, kafka 746: 1499), «Главный ключ» без ключа — и она его не ставит (659, 1498).
+  const other = failed
+    .filter((f) => !style.some((s) => s.startsWith(`${f}:`)))
+    .map((f) => {
+      const low = f.match(/^Объём (\d+)/)?.[1];
+      if (low && report.words !== undefined)
+        return `${f}: сейчас ${report.words}, допиши по делу до ${Number(low) + 100} с запасом`;
+      if (f === "Главный ключ в первом предложении")
+        return `${f}: первое предложение лида должно содержать «${key}» дословно`;
+      if (f === "Референсных ссылок")
+        return `${f}: сразу под <h2>Референсные ссылки</h2> список <ul> из 3–5 <li>, без абзацев`;
+      return f;
+    });
   return {
     ok: failed.length === 0,
     detail: failed.length ? [...style, ...other].join("; ") : `слов ${report.words}`,
@@ -131,6 +144,7 @@ export async function links(
   src: { use?: SourceUse; text?: string; known?: string } = {},
 ): Promise<Check> {
   const problems: string[] = [];
+  const busy: string[] = [];
   const use = src.use ?? "facts";
   if (use === "facts") {
     if (!sourceLinked(html, sourceUrl)) problems.push("нет ссылки на исходник");
@@ -145,15 +159,23 @@ export async function links(
   const urls = [...new Set([...html.matchAll(/href="(https?:\/\/[^"]+)"/g)].map((m) => m[1]))];
   for (const u of urls.filter((x) => !x.includes(domain))) {
     try {
-      const status = await head(u);
-      if (status >= 400 && !BOT_BLOCK.has(status)) problems.push(`${u} → ${status}`);
+      let status = await head(u);
+      // 5xx — сбой сервера, а не мёртвая ссылка (GitHub blob отдаёт 503 под нагрузкой): повтор,
+      // потом только пометка в detail.
+      if (status >= 500) status = await head(u);
+      if (status >= 500) busy.push(`${u} → ${status}`);
+      else if (status >= 400 && !BOT_BLOCK.has(status)) problems.push(`${u} → ${status}`);
     } catch (err) {
       problems.push(`${u} → ${(err as Error).message.split("\n")[0].slice(0, 60)}`);
     }
   }
   return {
     ok: problems.length === 0,
-    detail: problems.join("; ") || `ссылок ${urls.length}, все живые`,
+    detail:
+      problems.join("; ") ||
+      (busy.length
+        ? `ссылок ${urls.length}, сервер не ответил (не провал): ${busy.join("; ")}`
+        : `ссылок ${urls.length}, все живые`),
   };
 }
 
