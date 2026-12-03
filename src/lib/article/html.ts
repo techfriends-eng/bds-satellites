@@ -227,7 +227,100 @@ export function leadTerms(html: string, terms: string[]): string {
  * кнопки решений, имена в code, таблицы.
  */
 export function normalizeArticle(html: string, terms: string[] = []): string {
-  return tableLayout(codeIdents(solutionButtons(leadTerms(html, terms))));
+  return unwrapBlocks(
+    refsSection(bodyColons(tableLayout(codeIdents(solutionButtons(leadTerms(html, terms)))))),
+  );
+}
+
+// Порт lint/wiki_unwrap.py (копия bds-content): один блок — одна строка файла, <pre> не трогаем.
+const BLOCK_TAGS =
+  "p|h[1-6]|ul|ol|li|table|thead|tbody|tfoot|tr|td|th|blockquote|pre|div|figure|figcaption|section|article";
+const BLOCK_OPEN = new RegExp(
+  `^\\s*(?:&nbsp;|<!--|\\[(?:github_banner|cbanner)\\b|<(?:img|hr|br)\\b|</?(?:${BLOCK_TAGS})\\b)`,
+  "i",
+);
+const BLOCK_CLOSE = new RegExp(
+  `(?:&nbsp;|-->|/>|<(?:hr|br)\\s*/?>|</(?:${BLOCK_TAGS})>)\\s*$`,
+  "i",
+);
+
+/** Мягкие переносы внутри блока: WordPress (wpautop) делает из них <br />, линтер их валит. */
+export function unwrapBlocks(html: string): string {
+  return html
+    .split(/(<pre[\s\S]*?<\/pre>)/)
+    .map((part, i) => {
+      if (i % 2) return part;
+      const buf: string[] = [];
+      for (const line of part.split("\n")) {
+        const prev = buf[buf.length - 1];
+        if (
+          prev === undefined ||
+          !line.trim() ||
+          !prev.trim() ||
+          BLOCK_OPEN.test(line) ||
+          BLOCK_CLOSE.test(prev)
+        )
+          buf.push(line);
+        else buf[buf.length - 1] = `${prev.trimEnd()} ${line.trimStart()}`;
+      }
+      return buf.join("\n");
+    })
+    .join("");
+}
+
+const REFS_HEAD = /<h[23]>Референсные ссылки<\/h[23]>/;
+
+/**
+ * Раздел референсов в форме линтера: H2, сразу за ним список <ul>. Модель любит вводный абзац
+ * над списком и вывод под ним, линтер тогда раздела не видит (12 снятых тем 03.12). Абзацы
+ * раздела убираем, <ol> делаем <ul>, пустые строки в списке снимаем. Шорткоды после списка
+ * остаются.
+ */
+export function refsSection(html: string): string {
+  const m = REFS_HEAD.exec(html);
+  if (!m) return html;
+  const start = m.index + m[0].length;
+  const rest = html.slice(start);
+  const next = rest.search(/(?:&nbsp;\s*\n\s*)?<h[23]>/);
+  const zone = next < 0 ? rest : rest.slice(0, next);
+  // Абзац со ссылкой не теряем: он становится пунктом списка (там может быть исходник).
+  const linked = [...zone.matchAll(/<p>([\s\S]*?)<\/p>/g)]
+    .filter((p) => /href=/.test(p[1]))
+    .map((p) => `<li>${p[1].trim()}</li>\n`)
+    .join("");
+  const bare = zone.replace(/<p>[\s\S]*?<\/p>\s*/g, "").replace(/<(\/?)ol>/g, "<$1ul>");
+  if (!/<ul>/.test(bare) && !linked) return html;
+  // Источники абзацами без списка (kafka 546, 740, 767) — тоже в список.
+  const fixed = /<ul>/.test(bare)
+    ? bare.replace(
+        /(<ul>[\s\S]*?)<\/ul>/,
+        (_l, body: string) =>
+          `${body.replace(/\n\s*\n/g, "\n").replace(/\n?$/, "\n")}${linked}</ul>`,
+      )
+    : `<ul>\n${linked}</ul>\n${bare.trimStart()}`;
+  return `${html.slice(0, m.index)}<h2>Референсные ссылки</h2>\n${fixed.trimStart()}${next < 0 ? "" : rest.slice(next)}`;
+}
+
+// Куски, где двоеточие не считается (как в body_colons линтера) или трогать нельзя.
+const COLON_SKIP =
+  /(<pre[\s\S]*?<\/pre>|<table[\s\S]*?<\/table>|<h[1-6]>[\s\S]*?<\/h[1-6]>|<a\b[\s\S]*?<\/a>|<code>[\s\S]*?<\/code>|\[[a-z_]+[^\]]*\]|<[^>]+>)/;
+
+/**
+ * Двоеточие в тексте при лимите 0. Кодом чиним два надёжных случая: «надёжно: в свободном
+ * режиме» → «надёжно. В свободном режиме»; «<code>fromBeginning</code>: true» → « = true».
+ * Остальное (двоеточие перед заглавной, латиницей) оставляем правке: там нужна переформулировка.
+ */
+export function bodyColons(html: string): string {
+  return html
+    .split(COLON_SKIP)
+    .map((part, i, all) => {
+      if (i % 2) return part;
+      let out = part.replace(/:\s+([а-яё])/g, (_m, c: string) => `. ${c.toUpperCase()}`);
+      if (/<\/code>$/.test(all[i - 1] ?? ""))
+        out = out.replace(/^:\s+(true|false|null|-?\d[\d.]*)\b/, " = $1");
+      return out;
+    })
+    .join("");
 }
 
 export function tableLayout(html: string): string {
@@ -360,5 +453,9 @@ export function splitAnswer(text: string): { article: string; meta: string } {
   const a = text.indexOf("=====ARTICLE=====");
   const m = text.indexOf("=====META=====");
   if (a < 0 || m < a) throw new Error("в ответе нет разделов =====ARTICLE===== и =====META=====");
+  // DeepSeek иногда обрывает ответ разметкой вызова инструмента: meta без SEO, статья без вывода
+  // (kafka 740, 03.12). Такой ответ — брак генерации, а не повод для правок.
+  if (/｜DSML｜|<｜tool/.test(text))
+    throw new Error("в ответе разметка вызова инструмента (｜DSML｜)");
   return { article: text.slice(a + 17, m).trim(), meta: text.slice(m + 14).trim() };
 }

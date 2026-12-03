@@ -3,7 +3,10 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { loadStyle } from "../style/rules.ts";
 import {
+  bodyColons,
   clip,
+  refsSection,
+  unwrapBlocks,
   codeIdents,
   isIdent,
   leadTerms,
@@ -243,4 +246,55 @@ test("leadTerms: термин только целым словом, регист
     "<p>kafkaesque и <strong>kafka</strong>.</p>",
   );
   assert.equal(leadTerms("<p>текст</p>", []), "<p>текст</p>");
+});
+
+test("референсы: абзацы вокруг списка убраны, абзацы со ссылкой — в список, H3 → H2", () => {
+  const around =
+    '<p>x</p>\n&nbsp;\n<h2>Референсные ссылки</h2>\n<p>Вводный абзац.</p>\n<ul>\n<li><a href="https://a">A</a></li>\n\n</ul>\n<p>Вывод.</p>\n[cbanner id=1]';
+  assert.equal(
+    refsSection(around),
+    '<p>x</p>\n&nbsp;\n<h2>Референсные ссылки</h2>\n<ul>\n<li><a href="https://a">A</a></li>\n</ul>\n[cbanner id=1]',
+  );
+  const paras =
+    '<h3>Референсные ссылки</h3>\n<p>Kafka. <a href="https://a">Design</a>.</p>\n<p>Kafka. <a href="https://b">Ops</a>.</p>\n';
+  assert.equal(
+    refsSection(paras),
+    '<h2>Референсные ссылки</h2>\n<ul>\n<li>Kafka. <a href="https://a">Design</a>.</li>\n<li>Kafka. <a href="https://b">Ops</a>.</li>\n</ul>\n',
+  );
+  assert.equal(
+    refsSection(refsSection(around)),
+    refsSection(around),
+    "второй проход ничего не меняет",
+  );
+  assert.equal(refsSection("<p>без раздела</p>"), "<p>без раздела</p>");
+});
+
+test("переносы внутри блока склеены, <pre> не тронут", () => {
+  const html =
+    '<p>Первая строка\nвторая строка.</p>\n<pre class="x">a\nb</pre>\n<ul>\n<li>пункт\nхвост</li>\n</ul>';
+  assert.equal(
+    unwrapBlocks(html),
+    '<p>Первая строка вторая строка.</p>\n<pre class="x">a\nb</pre>\n<ul>\n<li>пункт хвост</li>\n</ul>',
+  );
+});
+
+test("двоеточие: перед строчной — точка, после <code> — знак равенства, служебные не трогаем", () => {
+  assert.equal(
+    bodyColons("<p>Не сработала надёжно: в свободном режиме она молчит.</p>"),
+    "<p>Не сработала надёжно. В свободном режиме она молчит.</p>",
+  );
+  assert.equal(
+    bodyColons("<p>Подписан с <code>fromBeginning</code>: true, и без позиции.</p>"),
+    "<p>Подписан с <code>fromBeginning</code> = true, и без позиции.</p>",
+  );
+  const keep =
+    '<h2>Итог: вывод</h2><p>Шаги:</p>\n<ul><li>раз:</li></ul><p><a href="https://x">DEVKI: для разработчиков</a> qwen2.5vl:7b и Kafka: Streams</p><pre>a: b</pre><table><tr><td>x: y</td></tr></table>';
+  assert.equal(bodyColons(keep), keep);
+});
+
+test("ответ с разметкой вызова инструмента — брак генерации", () => {
+  assert.throws(
+    () => splitAnswer("=====ARTICLE=====\n<p>a</p>\n=====META=====\n# m\n</｜DSML｜ parameter>"),
+    /DSML/,
+  );
 });

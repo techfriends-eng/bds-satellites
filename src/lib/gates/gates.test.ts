@@ -363,6 +363,26 @@ test("переделка: правка идёт и при чистых пров�
   assert.ok(readFileSync(join(dir, "s1.html"), "utf8").includes("настоящий вывод"));
 });
 
+test("ссылки: 5xx — повтор, потом пометка без провала; 404 — провал", async () => {
+  const seen: string[] = [];
+  const head = async (u: string) => {
+    seen.push(u);
+    return u.includes("busy") ? 503 : u.includes("dead") ? 404 : 200;
+  };
+  const html = '<p><a href="https://src/a">src</a> <a href="https://github.com/busy">b</a></p>';
+  const r = await links(html, "https://src/a", "kafka-school.ru", head);
+  assert.equal(r.ok, true, r.detail);
+  assert.match(r.detail, /не провал.*busy → 503/);
+  assert.equal(seen.filter((u) => u.includes("busy")).length, 2, "один повтор");
+  const dead = await links(
+    `${html}<a href="https://dead">d</a>`,
+    "https://src/a",
+    "kafka-school.ru",
+    head,
+  );
+  assert.equal(dead.ok, false);
+});
+
 test("ссылки: только идея из исходника — ссылка не нужна, цифры исходника в тексте её требуют", async () => {
   const head = async () => 200;
   assert.equal(sourceUse({}), "facts");
