@@ -9,7 +9,7 @@ import {
   setOutputs,
 } from "../article/html.ts";
 import { ARTICLE_MAX_TOKENS, draftPaths } from "../generate/draft.ts";
-import { parseJson } from "../llm/client.ts";
+import { BudgetExceeded, parseJson } from "../llm/client.ts";
 import { render } from "../prompts/render.ts";
 import type { Style } from "../style/rules.ts";
 import type { Db } from "../store/db.ts";
@@ -111,7 +111,9 @@ async function classify(deps: GateDeps, issues: Issue[], candidateId: number): P
       parseJson<{ issues?: typeof answer }>(
         await deps.llm.ask("review", system, user, 4_000, candidateId),
       ).issues ?? [];
-  } catch {
+  } catch (err) {
+    // Потолок или занятая подписка — не «переспрос не удался»: иначе тема получит ложные high.
+    if (err instanceof BudgetExceeded) throw err;
     return; // переспрос не удался — замечания без типа остаются high
   }
   for (const a of answer) {

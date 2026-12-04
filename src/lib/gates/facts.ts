@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArticle } from "../article/html.ts";
 import { draftPaths } from "../generate/draft.ts";
-import { parseJson } from "../llm/client.ts";
+import { BudgetExceeded, parseJson } from "../llm/client.ts";
 import { render } from "../prompts/render.ts";
 import type { StandDeps } from "../stand/check.ts";
 
@@ -109,6 +109,8 @@ export async function factSheet(
     const notShown = (ans.not_shown ?? []).map(String).filter(Boolean);
     return save({ ok: facts.length > 0, facts, not_shown: notShown });
   } catch (err) {
+    // Потолок или занятая подписка: листа нет, а не «лист пуст» — тема ждёт такта.
+    if (err instanceof BudgetExceeded) throw err;
     return save({
       ok: false,
       facts: [],

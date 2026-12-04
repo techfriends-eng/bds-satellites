@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parseSiteConfig } from "../config/site.ts";
-import type { Llm } from "../llm/client.ts";
+import { BudgetExceeded, type Llm } from "../llm/client.ts";
 import { render } from "../prompts/render.ts";
 import { openState } from "../store/db.ts";
 import { cachedFacts, factSheet, formatFacts } from "./facts.ts";
@@ -89,6 +89,16 @@ test("лист фактов: стенд не прошёл — без вызов�
   assert.equal(bad.ok, false);
   assert.match(formatFacts(bad), /листа фактов нет/);
   assert.ok(JSON.parse(readFileSync(join(dir, ".work", "facts.json"), "utf8")).run);
+});
+
+test("лист фактов: подписка занята — потолок наверх, лист не пишется", async () => {
+  const dir = setup({ ok: true, results: { "run.sh": { rc: 0, out: "x" } } });
+  const { d } = deps(ANSWER);
+  d.llm.ask = async () => {
+    throw new BudgetExceeded("подписка Claude занята: неделя");
+  };
+  await assert.rejects(factSheet(d, { candidate_id: 5, dir }, "s1"), BudgetExceeded);
+  assert.equal(existsSync(join(dir, ".work", "facts.json")), false);
 });
 
 test("лист фактов: формат для промптов и подстановка в align, revise, review", async () => {

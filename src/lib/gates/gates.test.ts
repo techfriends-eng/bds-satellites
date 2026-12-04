@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parseSiteConfig } from "../config/site.ts";
-import type { Llm, Stage } from "../llm/client.ts";
+import { BudgetExceeded, type Llm, type Stage } from "../llm/client.ts";
 import { openState } from "../store/db.ts";
 import { loadStyle } from "../style/rules.ts";
 import { images, links, sourceLinked, sourceNumbers, sourceUse, uniqueness } from "./checks.ts";
@@ -137,6 +137,19 @@ test("серьёзность ставит код по типу замечани�
     ["high", "high"],
   );
   assert.equal(rep2.checks.review.ok, false);
+});
+
+test("проверка: подписка занята на переспросе — потолок наверх, а не ложные high", async () => {
+  const html = `<p>лид</p>\n${pre("bash", "# run.sh\necho")}\n<!-- output run.sh -->\n${pre("generic", "ok")}`;
+  const { db, dir } = setup(html);
+  const first = { issues: [{ quote: "q", problem: "без типа" }] };
+  const d = deps(db, {});
+  let n = 0;
+  d.llm.ask = async () => {
+    if (n++ === 0) return JSON.stringify(first);
+    throw new BudgetExceeded("подписка Claude занята: неделя");
+  };
+  await assert.rejects(gate(d, { candidate_id: 5, dir }, "s1"), BudgetExceeded);
 });
 
 test("проверка: verdict ok и «оставить как есть» не валят, без типа — переспрос", async () => {
