@@ -9,6 +9,8 @@ import {
   trashRejected,
   forgetDeletedPost,
   dropExhausted,
+  draftRoom,
+  queueLength,
   imageModels,
   RUN_STEPS,
   runSteps,
@@ -128,6 +130,42 @@ gates: {maxRevisionsTotal: 2}
   assert.equal(dropped.length, 1);
   assert.equal(dropped[0].replacement.length, 1);
   assert.equal(status(dropped[0].replacement[0]), "picked");
+});
+
+test("очередь на подписку: draft берёт новые темы, только пока очередь меньше queueMax", () => {
+  const yaml = (q: string) => `
+site: {id: kafka, domain: kafka-school.ru}\nbrand: {primary: '#2F6F73', accent: '#A9CBD4', background: '#F4F8F9', text: '#232C3D'}
+select: {keywords: [kafka]}
+gates: {maxRevisionsTotal: 2}
+llm: {models: {review: [claude-cli:sonnet]}${q}}
+`;
+  const cfg = parseSiteConfig(yaml(", queueMax: 4"));
+  assert.equal(parseSiteConfig(yaml("")).llm.queueMax, 0);
+  assert.throws(() => parseSiteConfig(yaml(", queueMax: -1")), /llm.queueMax/);
+  const db = openState(":memory:");
+  const ins = db.prepare(
+    `INSERT INTO candidates (url_hash, url, source_id, kind, title, summary, published, fetched_at, status)
+     VALUES (?, ?, 'aiven', 'blog', 't', '', null, 'x', ?)`,
+  );
+  const dr = db.prepare("INSERT INTO drafts (candidate_id, dir, created) VALUES (?, 'd', 'x')");
+  const statuses = ["drafted", "ran", "gate_failed", "gate_failed", "ready", "picked"];
+  for (const [i, st] of statuses.entries()) {
+    ins.run(`h${i}`, `https://x/${i}`, st);
+    if (st !== "picked") dr.run(i + 1);
+  }
+  const revise = db.prepare(
+    "INSERT INTO llm_calls (at, stage, model, candidate_id) VALUES ('x', 'revise', 'm', ?)",
+  );
+  revise.run(4);
+  revise.run(4); // правки темы 4 кончились: в очереди не числится
+  assert.equal(queueLength(db, cfg), 3);
+  assert.equal(draftRoom(db, cfg), 1);
+  revise.run(3);
+  ins.run("h9", "https://x/9", "run_failed");
+  dr.run(7);
+  assert.equal(draftRoom(db, cfg), 0, "очередь полна: новых черновиков нет");
+  assert.equal(draftRoom(db, cfg, [6]), Infinity, "команда автора по id — вне очереди");
+  assert.equal(draftRoom(db, parseSiteConfig(yaml(""))), Infinity, "без queueMax — без предела");
 });
 
 test("вышедший пост — тема принята: published, конвейер её не берёт; adopt без вышедшей версии идёт дальше", () => {

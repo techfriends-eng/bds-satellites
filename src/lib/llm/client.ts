@@ -19,6 +19,9 @@ import type { ClaudeCli } from "./claude-cli.ts";
  * kafka и python). До конца процесса OpenRouter не вызывается: модели `claude-cli:` в списке этапа ещё
  * работают, остальное — `BudgetExceeded`, как потолок: платные шаги стоят, готовое уходит в WP.
  * Чат должен быть создан с `throwOn: [401, 402, 403]` (`OPENROUTER_THROW_ON`).
+ *
+ * Список этапа кончился на `claude-cli:`, а подписка занята по лимитам (`SubscriptionBusy`) — тоже
+ * `BudgetExceeded`: без платного отката в конфиге этап ждёт подписку, тема не проваливается.
  */
 export const OPENROUTER = "https://openrouter.ai/api/v1";
 
@@ -40,6 +43,8 @@ export function parseModel(spec: string): ModelSpec {
 }
 
 export class BudgetExceeded extends Error {}
+/** Подписка Claude отказала по лимитам (не сбой модели): последняя в списке этапа — стоп, как потолок. */
+export class SubscriptionBusy extends Error {}
 export class Truncated extends Error {
   readonly text: string;
   constructor(stage: string, maxTokens: number, text: string) {
@@ -177,6 +182,10 @@ export function createLlm(
         }
       }
       if (noCredits) throw new BudgetExceeded(noCredits);
+      // Список этапа кончился на занятой подписке (в конфиге нет платного отката, решение автора
+      // 2026-12-04): тема не проваливается, а ждёт следующего такта; готовое уходит в WP.
+      if (lastErr instanceof SubscriptionBusy)
+        throw new BudgetExceeded(`подписка Claude занята: ${lastErr.message}`);
       throw lastErr ?? new Error(`${stage}: ни одна модель не ответила`);
     },
   };
@@ -240,7 +249,7 @@ export function createLlm(
     if (!cli) throw new Error("бэкенд claude-cli не подключён");
     if (typeof user !== "string") throw new Error("claude-cli принимает только текст");
     const gate = await cli.allowed();
-    if (!gate.ok) throw new Error(gate.why);
+    if (!gate.ok) throw new SubscriptionBusy(gate.why);
     const effort = cfg.llm.reasoning[stage]?.effort;
     const res = await cli.ask(alias, system, user, typeof effort === "string" ? effort : undefined);
     const u = res.usage;
