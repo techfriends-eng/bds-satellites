@@ -145,7 +145,9 @@ function markUnreadable(deps: DraftDeps, row: Candidate, words: number, tried: s
 
 /**
  * Заново читает исходник готового черновика в research.json. План и документация остаются.
- * Текста нет — файл не меняется, возвращается то, что пробовали.
+ * Текста нет — файл не меняется. Если в черновике уже есть текст исходника от MIN_SOURCE_WORDS слов, правка
+ * идёт по нему (решение автора 04.12, вариант б: исходник — повод, факты из документации; kafka 541 546 562,
+ * spark 376 снимались, когда сайт вендора перестал отвечать). Иначе — ok: false и то, что пробовали.
  */
 export async function refreshSource(
   deps: Pick<DraftDeps, "manualDir" | "getHtml"> & { video?: (url: string) => Promise<string> },
@@ -155,8 +157,16 @@ export async function refreshSource(
 ): Promise<{ words: number; tried: string; ok: boolean }> {
   const read = await readSource(row, deps);
   const tried = formatLog(read.log);
-  if (read.text === null) return { words: read.words, tried, ok: false };
   const { research: path } = draftPaths(dir, slug);
+  if (read.text === null) {
+    const stored = existsSync(path)
+      ? ((JSON.parse(readFileSync(path, "utf8")) as Research).source ?? "")
+      : "";
+    const words = wordCount(stored);
+    if (words >= MIN_SOURCE_WORDS)
+      return { words, tried: `${tried}\nвзят текст из черновика`, ok: true };
+    return { words: read.words, tried, ok: false };
+  }
   const research = JSON.parse(readFileSync(path, "utf8")) as Research;
   writeFileSync(path, JSON.stringify({ ...research, source: read.text, fetchLog: tried }));
   return { words: read.words, tried, ok: true };
@@ -240,6 +250,7 @@ export async function writeDraft(deps: DraftDeps, row: Candidate): Promise<strin
     style_guide: style.styleGuide,
     content_rules: style.contentRules,
     sat_delta: style.satDelta,
+    sat_top: style.satTop,
   });
   let answer: string;
   try {
