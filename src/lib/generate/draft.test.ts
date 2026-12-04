@@ -9,7 +9,7 @@ import type { Llm, Stage } from "../llm/client.ts";
 import { createFetcher, docUrlAllowed } from "../research/fetcher.ts";
 import { openState } from "../store/db.ts";
 import { loadStyle } from "../style/rules.ts";
-import { videoReader, writeDraft } from "./draft.ts";
+import { refreshSource, videoReader, writeDraft } from "./draft.ts";
 
 const ROOT = join(import.meta.dirname, "..", "..", "..");
 const cfg = parseSiteConfig(
@@ -130,6 +130,10 @@ test("черновик: план → документация → статья �
   assert.match(write.system, /STYLE GUIDE V10-Blog/);
   assert.match(write.system, /Баннеров `\[cbanner\]`/);
   assert.ok(!write.system.includes("{style_guide}"));
+  // 10 главных запретов (style/sat-top.md) — в самом конце промпта, ближе к ответу.
+  const user = write.user as string;
+  assert.ok(!user.includes("{sat_top}"));
+  assert.match(user, /=== ГЛАВНОЕ[^\n]*\n1\. Число о прогоне[\s\S]*10\. Один замер[^\n]*$/);
   const st = db.prepare("SELECT status FROM candidates WHERE id = 13").get() as { status: string };
   assert.equal(st.status, "drafted");
 });
@@ -365,4 +369,21 @@ test("черновик: платная статья Medium — skip medium_paywa
   };
   assert.equal(row.status, "skip");
   assert.match(row.skip_reason, /^medium_paywall/);
+});
+
+test("rework: сайт исходника не отвечает — правка идёт по тексту из черновика", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sat-"));
+  mkdirSync(join(dir, ".work"));
+  const research = join(dir, ".work", "research.json");
+  const fail = { getHtml: async (u: string) => Promise.reject(new Error(`fetch failed ${u}`)) };
+  const row = { id: 13, url: "https://www.warpstream.com/blog/x", summary: "short" };
+  writeFileSync(research, JSON.stringify({ source: "мало", docs: "", plan: {} }));
+  const none = await refreshSource(fail, row, dir, "x");
+  assert.equal(none.ok, false);
+  const text = "Kafka KRaft контроллеры и кворум. ".repeat(80);
+  writeFileSync(research, JSON.stringify({ source: text, docs: "", plan: {} }));
+  const got = await refreshSource(fail, row, dir, "x");
+  assert.equal(got.ok, true);
+  assert.match(got.tried, /взят текст из черновика/);
+  assert.equal(JSON.parse(readFileSync(research, "utf8")).source, text);
 });

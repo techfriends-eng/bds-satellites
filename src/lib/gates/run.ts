@@ -73,6 +73,7 @@ export async function review(
     docs: docs || "(нет)",
     facts,
     draft: html,
+    sat_top: deps.style.satTop,
   });
   const issues =
     parseJson<{ issues?: Issue[] }>(await deps.llm.ask("review", system, user, 24_000, candidateId))
@@ -271,6 +272,7 @@ export async function reviseOnce(
     style_guide: deps.style.styleGuide,
     content_rules: deps.style.contentRules,
     sat_delta: deps.style.satDelta,
+    sat_top: deps.style.satTop,
   });
   const before = parseArticle(html);
   let next = { article: html, meta };
@@ -347,6 +349,7 @@ export async function align(deps: GateDeps, draft: Draft, slug: string): Promise
     style_guide: deps.style.styleGuide,
     content_rules: deps.style.contentRules,
     sat_delta: deps.style.satDelta,
+    sat_top: deps.style.satTop,
   });
   const answer = await deps.llm.ask("align", system, user, ARTICLE_MAX_TOKENS, draft.candidate_id);
   if (!/=====FIND (ARTICLE|META)=====/.test(answer)) {

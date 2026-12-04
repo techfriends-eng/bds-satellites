@@ -6,7 +6,8 @@ import { join } from "node:path";
  * (style/upstream) и отличия спутников (style/sat-delta.md). Из article-write берутся Style Guide
  * V10-Blog и визуализации B5: процедура стадии и формат брифа блога спутнику не нужны.
  */
-export type Style = { styleGuide: string; satDelta: string; contentRules: string };
+/** satTop — 10 главных запретов спутника (style/sat-top.md): стоят в конце промпта, ближе к ответу. */
+export type Style = { styleGuide: string; satDelta: string; contentRules: string; satTop: string };
 
 export function section(text: string, from: string, to: string): string {
   const start = text.indexOf(from);
@@ -52,5 +53,6 @@ export function loadStyle(styleDir: string): Style {
     ),
     satDelta: readFileSync(join(styleDir, "sat-delta.md"), "utf8").trim(),
     contentRules: withoutForkHeader(readFileSync(join(styleDir, "content-rules.md"), "utf8")),
+    satTop: readFileSync(join(styleDir, "sat-top.md"), "utf8").trim(),
   };
 }
