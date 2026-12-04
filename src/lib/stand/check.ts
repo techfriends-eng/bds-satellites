@@ -12,6 +12,11 @@ import { badNames, failed, runStand, shellExec, type Exec, type RunResults } fro
 
 const TAIL = 4000;
 
+// Потолок ответа fix. Рассуждения модели (effort: medium) идут в тот же потолок: за 14 дней до 04.12 они
+// доходили до 23 535 из 24 000, и 2 из 7 вызовов fix обрезались без ответа (spark 249). Потолок не расход:
+// обычный вызов дороже не становится.
+export const FIX_MAX_TOKENS = 48_000;
+
 export type StandDeps = { db: Db; cfg: SiteConfig; llm: Llm; promptDirs: string[]; exec?: Exec };
 type LogEntry = {
   attempt: number;
@@ -93,7 +98,7 @@ export async function checkDraft(
       results: brief(bad2),
     });
     const fix = parseJson<{ cause?: string; files?: Record<string, string> }>(
-      await llm.ask("fix", system, user, 24_000, draft.candidate_id),
+      await llm.ask("fix", system, user, FIX_MAX_TOKENS, draft.candidate_id),
     );
     log[log.length - 1].cause = fix.cause ?? "";
     for (const [name, body] of Object.entries(fix.files ?? {})) {
