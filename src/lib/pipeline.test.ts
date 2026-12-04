@@ -7,6 +7,7 @@ import {
   syncLive,
   sweepExhausted,
   trashRejected,
+  forgetDeletedPost,
   dropExhausted,
   imageModels,
   RUN_STEPS,
@@ -315,4 +316,25 @@ test("offerSteps: режим offers — только сбор и отбор, к�
   assert.deepEqual(offerSteps("run"), ["collect", "select"]);
   assert.deepEqual(offerSteps("select"), ["select"]);
   for (const c of ["draft", "publish", "rework", "visuals"]) assert.equal(offerSteps(c), null);
+});
+
+test("rework --force: удалённый пост отвязан, пост в корзине остаётся", () => {
+  const db = openState(":memory:");
+  const ins = db.prepare(
+    `INSERT INTO candidates (url_hash, url, source_id, kind, title, summary, published, fetched_at, status)
+     VALUES (?, ?, 'aiven', 'blog', 't', '', null, 'x', 'rejected')`,
+  );
+  const dr = db.prepare(
+    "INSERT INTO drafts (candidate_id, dir, created, wp_post_id, wp_url, wp_status) VALUES (?, 'd', 'x', ?, 'u', ?)",
+  );
+  const c1 = Number(ins.run("h1", "u1").lastInsertRowid);
+  const c2 = Number(ins.run("h2", "u2").lastInsertRowid);
+  const d1 = Number(dr.run(c1, 9225, "deleted").lastInsertRowid);
+  const d2 = Number(dr.run(c2, 9226, "trash").lastInsertRowid);
+  assert.equal(forgetDeletedPost(db, d1), true);
+  assert.equal(forgetDeletedPost(db, d2), false);
+  const row = (id: number) =>
+    db.prepare("SELECT wp_post_id, wp_url, wp_status FROM drafts WHERE id = ?").get(id) as object;
+  assert.deepEqual({ ...row(d1) }, { wp_post_id: null, wp_url: null, wp_status: null });
+  assert.deepEqual({ ...row(d2) }, { wp_post_id: 9226, wp_url: "u", wp_status: "trash" });
 });
