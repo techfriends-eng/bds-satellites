@@ -54,6 +54,10 @@ llm:
   maxCostPerRunUsd: 3
   # Потолок недели сайта (с 00:00 МСК schedule.day) для тактов; без ключа равен maxCostPerRunUsd.
   maxCostPerWeekUsd: 3
+  # Очередь на подписку: сколько черновиков ждут стенда, сверки, проверки и правки, прежде чем draft
+  # перестанет брать новые темы. 0 или без ключа — без предела. Нужна, когда у review/revise нет
+  # платного отката: подписка занята — этап ждёт, а не уходит в OpenRouter.
+  # queueMax: 6
 
 stand:
   base: /var/lib/bds-sat-__SITE__/runs

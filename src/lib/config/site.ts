@@ -78,6 +78,11 @@ export type SiteConfig = {
     maxCostPerRunUsd: number;
     /** Потолок недели сайта для тактов (ADR 0002 §3); по умолчанию равен потолку прогона. */
     maxCostPerWeekUsd: number;
+    /**
+     * Очередь на подписку: сколько черновиков может ждать stand/align/gates/revise, прежде чем draft
+     * перестанет брать новые темы (они ждут в picked). 0 — без предела.
+     */
+    queueMax: number;
     /** Пороги подписки для `claude-cli:` (claude-cli.ts). */
     claudeCli: CliOptions;
     /**
@@ -193,6 +198,7 @@ function parseLlm(raw: Raw): SiteConfig["llm"] {
     reasoning,
     maxCostPerRunUsd: llm.maxCostPerRunUsd,
     maxCostPerWeekUsd: Number(llm.maxCostPerWeekUsd ?? llm.maxCostPerRunUsd),
+    queueMax: queueMax((llm as Raw).queueMax),
     claudeCli: { ...CLI_DEFAULTS, ...llm.claudeCli },
     ...(raw.llm && (raw.llm as Raw).ab ? { ab: parseAb((raw.llm as Raw).ab as Raw) } : {}),
   };
@@ -331,4 +337,11 @@ export function parseSiteConfig(text: string): SiteConfig {
 
 export function loadSiteConfig(path: string): SiteConfig {
   return parseSiteConfig(readFileSync(path, "utf8"));
+}
+
+function queueMax(v: unknown): number {
+  if (v === undefined || v === null) return 0;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0) throw new Error(`llm.queueMax: целое ≥ 0, а не ${String(v)}`);
+  return n;
 }

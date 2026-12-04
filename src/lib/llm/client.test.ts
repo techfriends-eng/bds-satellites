@@ -288,6 +288,34 @@ test("откат: сбой claude-cli — дальше; все упали — п
   assert.equal(await noCli.ask("review", "s", "u", 100), "без cli");
 });
 
+test("подписка занята, платного отката нет — потолок с причиной, OpenRouter не зовётся", async () => {
+  const db = openState(":memory:");
+  const only = parseSiteConfig(multi_yaml("review: [claude-cli:sonnet], write: m-flash"));
+  const { chat, seen } = fakeChat([{ text: "flash" }]);
+  const { cli, asks } = fakeCli({ ok: false, why: "неделя занята на 25 %, равномерный темп 24 %" });
+  const llm = createLlm(db, only, chat, undefined, cli);
+  await assert.rejects(
+    llm.ask("review", "s", "u", 100, 7),
+    (e: Error) =>
+      e instanceof BudgetExceeded &&
+      /подписка Claude занята: неделя занята на 25 %/.test(e.message),
+  );
+  await assert.rejects(llm.ask("facts", "s", "u", 100, 7), BudgetExceeded);
+  assert.equal(asks.length, 0);
+  assert.equal(seen.length, 0);
+  assert.equal(
+    await llm.ask("write", "s", "u", 100, 7),
+    "flash",
+    "OpenRouter на других этапах работает",
+  );
+  // Сбой модели по подписке (не лимит) — обычная ошибка, не потолок.
+  const broken = createLlm(db, only, chat, undefined, fakeCli({ ok: true, why: "" }, true).cli);
+  await assert.rejects(
+    broken.ask("review", "s", "u", 100),
+    (e: Error) => !(e instanceof BudgetExceeded) && /claude-cli: сбой/.test(e.message),
+  );
+});
+
 /** Чат: по коду на вызов — ошибка ChatHttpError, null — ответ «ok». */
 function httpChat(steps: (number | null)[]) {
   const seen: string[] = [];

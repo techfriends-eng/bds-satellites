@@ -183,6 +183,29 @@ async function pgQuery(url: string | null): Promise<Query | null> {
   };
 }
 
+/** Черновики, что ждут шагов на подписке: стенд, сверка, проверка, правка (пока правки не кончились). */
+export function queueLength(db: Db, cfg: SiteConfig): number {
+  const rows = db
+    .prepare(
+      `SELECT c.id, c.status FROM drafts d JOIN candidates c ON c.id = d.candidate_id
+       WHERE c.status IN ('drafted', 'ran', 'run_failed', 'gate_failed')`,
+    )
+    .all() as { id: number; status: string }[];
+  return rows.filter(
+    (r) => r.status !== "gate_failed" || revisionsDone(db, r.id) < cfg.gates.maxRevisionsTotal,
+  ).length;
+}
+
+/**
+ * Сколько новых черновиков можно написать в этом прогоне (`llm.queueMax`, решение автора 2026-12-04):
+ * у проверки нет платного отката, и без предела черновики копятся быстрее, чем их проверяет подписка.
+ * Команды автора по id идут вне очереди.
+ */
+export function draftRoom(db: Db, cfg: SiteConfig, ids?: number[]): number {
+  if (!cfg.llm.queueMax || ids?.length) return Infinity;
+  return Math.max(0, cfg.llm.queueMax - queueLength(db, cfg));
+}
+
 function drafts(db: Db, statuses: string[], ids?: number[]) {
   const rows = db
     .prepare(
@@ -469,6 +492,11 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
     const needText: { id: number; url: string; file: string }[] = [];
     const paywalled: number[] = [];
     const tried = new Set<number>();
+    let room = draftRoom(db, cfg, ctx.ids);
+    if (room === 0) {
+      journal.stats.queue_full = { waiting: queueLength(db, cfg), max: cfg.llm.queueMax };
+      return;
+    }
     for (;;) {
       const rows = (
         db
@@ -482,6 +510,7 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
       );
       let unreadable = 0;
       for (const row of rows) {
+        if (room <= 0) break;
         tried.add(row.id);
         stepAllowed(ctx, row.id);
         journal.touch(row.id);
@@ -501,6 +530,7 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
         const now = db.prepare("SELECT status FROM candidates WHERE id = ?").get(row.id) as {
           status: string;
         };
+        if (now.status === "drafted") room--;
         if (now.status === "unreadable") {
           unreadable++;
           needText.push({ id: row.id, url: row.url, file: manualPath(manualDir, row.id) });
@@ -512,6 +542,7 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
       // Вместо нечитаемого — следующий кандидат. Без замены прогон остался бы без статьи.
       if (
         !unreadable ||
+        room <= 0 ||
         ctx.ids?.length ||
         needText.length + paywalled.length >= MAX_UNREADABLE_PER_RUN
       )
