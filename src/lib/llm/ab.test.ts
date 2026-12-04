@@ -36,13 +36,17 @@ test("abReport: темы, первый проход, цена по вариан�
       gateFailed: 1,
       runFailed: 0,
       published: 0,
+      rejected: 0,
       fixCalls: 0,
       costUsd: 0.2,
+      totalCostUsd: 0.2,
     },
   );
   assert.equal(b.firstPass, 0);
   assert.equal(b.fixCalls, 1);
   assert.equal(+b.costUsd.toFixed(3), 0.03);
+  assert.equal(+b.totalCostUsd.toFixed(3), 0.53); // review темы входит в полную цену
+  assert.match(formatAb([b]), /всего \$0\.53 \(на готовую \$0\.53\)/);
   assert.match(formatAb([a, b]), /^a: тем 2, готово 1 \(с первого раза 1\)/);
   assert.equal(formatAb([]), "A/B: тем с вариантом нет");
 });
