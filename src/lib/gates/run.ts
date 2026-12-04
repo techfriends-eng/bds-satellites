@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { applyEdits, parseEdits, type Edit } from "../article/edits.ts";
@@ -16,6 +15,7 @@ import type { Style } from "../style/rules.ts";
 import type { Db } from "../store/db.ts";
 import { checkDraft, type StandDeps } from "../stand/check.ts";
 import { coursesListed } from "../publish/courses.ts";
+import { cachedFacts, factSheet, formatFacts, runHash } from "./facts.ts";
 import { images, links, lint, sourceUse, uniqueness, type Check, type Head } from "./checks.ts";
 
 /**
@@ -67,9 +67,11 @@ export async function review(
   html: string,
   docs: string,
   candidateId: number,
+  facts = formatFacts(null),
 ): Promise<Issue[]> {
   const { system, user } = render(deps.promptDirs, "review", deps.cfg, {
     docs: docs || "(нет)",
+    facts,
     draft: html,
   });
   const issues =
@@ -171,7 +173,9 @@ export async function gate(deps: GateDeps, draft: Draft, slug: string): Promise<
     uniqueness: uniqueness(html, others, cfg.gates.maxShingleShare),
     courses: coursesListed(html, cfg),
   };
-  const issues = await review(deps, html, r.docs, draft.candidate_id);
+  // Лист фактов (ADR 0006): проверка сверяет текст о результате с листом текущего прогона.
+  const sheet = standOk(draft.dir) ? await factSheet(deps, draft, slug) : null;
+  const issues = await review(deps, html, r.docs, draft.candidate_id, formatFacts(sheet));
   const high = issues.filter((i) => i.severity === "high").length;
   const dropped = issues.filter((i) => i.severity === "none").length;
   checks.review = {
@@ -259,6 +263,7 @@ export async function reviseOnce(
     ).url,
     source_use: sourceUse(r.plan),
     docs: r.docs || "(нет)",
+    facts: formatFacts(cachedFacts(draft.dir)),
     article: html,
     meta_md: meta,
     style_guide: deps.style.styleGuide,
@@ -305,14 +310,6 @@ export async function reviseOnce(
   return [...before.files].some(([n, b]) => after.files.get(n) !== b);
 }
 
-/** Отпечаток прогона стенда: align.json действителен только для того прогона, после которого сделан. */
-function runHash(dir: string): string {
-  const p = join(dir, ".work", "run.json");
-  return existsSync(p)
-    ? createHash("sha256").update(readFileSync(p)).digest("hex").slice(0, 16)
-    : "";
-}
-
 /** Сверка сделана после последнего прогона стенда (ADR 0003). Новый прогон — сверка заново. */
 export function aligned(dir: string): boolean {
   const p = join(dir, ".work", "align.json");
@@ -339,8 +336,10 @@ export async function align(deps: GateDeps, draft: Draft, slug: string): Promise
   };
   const before = parseArticle(html);
   if (!before.outputs.length) return save({ ok: true, edits: 0, detail: "мест вывода нет" });
+  const sheet = await factSheet(deps, draft, slug);
   const { system, user } = render(deps.promptDirs, "align", deps.cfg, {
     docs: research(draft.dir).docs || "(нет)",
+    facts: formatFacts(sheet),
     article: html,
     meta_md: meta,
     style_guide: deps.style.styleGuide,

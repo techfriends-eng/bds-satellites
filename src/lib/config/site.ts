@@ -62,7 +62,16 @@ export type SiteConfig = {
   llm: {
     /** Список моделей этапа с откатом по порядку (ADR 0002); в YAML можно строкой — список из одной. */
     models: Record<
-      "select" | "plan" | "write" | "fix" | "review" | "revise" | "align" | "image" | "video",
+      | "select"
+      | "plan"
+      | "write"
+      | "fix"
+      | "review"
+      | "revise"
+      | "align"
+      | "facts"
+      | "image"
+      | "video",
       string[]
     >;
     reasoning: Partial<Record<string, Record<string, unknown>>>;
@@ -172,10 +181,13 @@ function parseLlm(raw: Raw): SiteConfig["llm"] {
   }
   // align (ADR 0003) без своей строки в конфиге идёт той же парой моделей и тем же effort, что revise.
   if (!models.align && models.revise) models.align = models.revise;
+  // Лист фактов (ADR 0006) без своей строки — моделями проверки: это чтение вывода, а не письмо.
+  if (!models.facts && models.review) models.facts = models.review;
   // Видео YouTube читает Gemini по ссылке: сам YouTube серверам в AWS субтитров не отдаёт (бот-проверка).
   if (!models.video) models.video = [...DEFAULT_VIDEO_MODELS];
   const reasoning: Partial<Record<string, Record<string, unknown>>> = { ...llm.reasoning };
   if (!reasoning.align && reasoning.revise) reasoning.align = reasoning.revise;
+  if (!reasoning.facts && reasoning.review) reasoning.facts = reasoning.review;
   return {
     models: models as SiteConfig["llm"]["models"],
     reasoning,
