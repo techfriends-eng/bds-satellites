@@ -54,7 +54,16 @@ import { parse } from "yaml";
 import { brandPreviewPrompt } from "./brand/brand.ts";
 import { brandYaml, checkBrand, fetchSiteColors, suggestBrand } from "./brand/homepage.ts";
 import { generatePreview, parseVisuals, PreviewFailed } from "@techfriends-eng/toolkit/visuals";
-import { dockerCli, finalizePreview, forgetSchemes, renderScheme } from "./visuals/render.ts";
+import { forgetSchemes } from "./visuals/render.ts";
+import {
+  localVisuals,
+  remoteStand,
+  remoteVisuals,
+  serveMain,
+  shellUp,
+  sshTransport,
+  type Visuals,
+} from "./remote/remote.ts";
 
 /**
  * Конвейер сайта целиком и по шагам. Пути — из окружения юнита (deploy/bds-sat-<site>.env.example):
@@ -134,11 +143,17 @@ function dropStrayPreviews(dir: string): void {
 
 const VERSION = readFileSync(join(PKG, "VERSION"), "utf8").trim();
 
+function localUid(): string {
+  return `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`;
+}
+
 type Ctx = {
   db: Db;
   cfg: SiteConfig;
   journal: Journal;
   gateDeps: GateDeps;
+  /** Схемы и превью: локально или на хосте стенда (ADR 0007). */
+  visuals: Visuals;
   draftsDir: string;
   manualDir: string;
   ids?: number[];
@@ -601,8 +616,6 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
     }
   },
   async visuals(ctx) {
-    const image = `bds-sat-visuals:${VERSION}`;
-    const uid = `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`;
     const apiKey = readSecret("OPENROUTER_API_KEY");
     const { brand } = ctx.cfg;
     if (!brand) throw new Error("visuals: в конфиге нет brand");
@@ -618,7 +631,7 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
       for (const s of schemes) {
         if (existsSync(join(d.dir, s.file))) continue;
         try {
-          renderScheme(dockerCli, image, d.dir, uid, s.file, s.mermaid, { brand, base });
+          ctx.visuals.scheme(d.dir, s.file, s.mermaid, { brand, base });
         } catch (err) {
           errorOf(ctx, `схема ${s.n}`, d.candidate_id, err);
         }
@@ -645,7 +658,7 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
           llm.charge("image", img.model, img.costUsd, d.candidate_id);
           const raw = `.work/${preview.file}.${img.ext}`;
           writeFileSync(join(d.dir, raw), img.bytes);
-          finalizePreview(dockerCli, image, d.dir, uid, raw, preview.file, brand.background);
+          ctx.visuals.preview(d.dir, raw, preview.file, brand.background);
         } catch (err) {
           if (err instanceof PreviewFailed && err.costUsd > 0) {
             llm.charge(
@@ -892,6 +905,8 @@ async function brandCheck(): Promise<number> {
 
 export async function main(argv: string[]): Promise<number> {
   const [command = "run", ...rest] = argv;
+  // Сторона хоста стенда (ADR 0007, ops/sat-remote.sh): без конфига сайта, состояния и секретов.
+  if (command === "remote") return serveMain(VERSION);
   if (command === "brand-suggest") return brandSuggest(rest);
   if (command === "brand-check") return brandCheck();
   if (command === "mode") {
@@ -1017,6 +1032,9 @@ export async function main(argv: string[]): Promise<number> {
     (TIMER_COMMANDS as readonly string[]).includes(command) ? weekSpent(db, week) : null,
     command,
   );
+  // ADR 0007: стенд и картинки на progon по ssh. Без SAT_STAND_HOST — локально, как раньше.
+  const standHost = process.env.SAT_STAND_HOST;
+  const standUp = shellUp(process.env.SAT_STAND_UP);
   const ctx: Ctx = {
     db,
     cfg,
@@ -1028,7 +1046,11 @@ export async function main(argv: string[]): Promise<number> {
     draftsDir: join(stateDir, "drafts"),
     manualDir: join(stateDir, "source-text"),
     previewFailed: new Set(),
+    visuals: standHost
+      ? remoteVisuals(VERSION, sshTransport(standHost), standUp)
+      : localVisuals(`bds-sat-visuals:${VERSION}`, localUid()),
     gateDeps: {
+      stand: standHost ? remoteStand(VERSION, sshTransport(standHost), standUp) : undefined,
       db,
       cfg,
       llm,

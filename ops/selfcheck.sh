@@ -36,8 +36,17 @@ TK="$PKG/node_modules/@techfriends-eng/toolkit"
 check "пин toolkit отстаёт не больше чем на 2 версии" bash "$TK/ops/pin_lag.sh" "$PKG/package.json"
 need=(SAT_SITE_DIR SAT_STATE_DIR OPENROUTER_API_KEY SAT_DB_URL)
 if [ "$mode" != offers ]; then
-  check "docker доступен" docker info
-  check "образ bds-sat-visuals:$(cat "$PKG/VERSION")" docker image inspect "bds-sat-visuals:$(cat "$PKG/VERSION")"
+  if [ -n "${SAT_STAND_HOST:-}" ]; then
+    # ADR 0007: Docker и образ на хосте стенда, здесь — ssh до него. progon может спать: это не провал.
+    if ssh -o BatchMode=yes -o ConnectTimeout=10 "$SAT_STAND_HOST" sat-remote </dev/null >/dev/null 2>&1; then
+      echo "OK   хост стенда $SAT_STAND_HOST"
+    else
+      echo "INFO хост стенда $SAT_STAND_HOST не отвечает (выключен?), его включит SAT_STAND_UP на шаге"
+    fi
+  else
+    check "docker доступен" docker info
+    check "образ bds-sat-visuals:$(cat "$PKG/VERSION")" docker image inspect "bds-sat-visuals:$(cat "$PKG/VERSION")"
+  fi
   need+=(WP_URL WP_USER WP_APP_PASSWORD)
 fi
 for v in "${need[@]}"; do
