@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Такт сайта на progon (ADR 0002 §3). ExecStart юнита bds-sat-<site>.service (окружение — /etc/bds-sat-<site>.env).
+# Такт сайта (ADR 0002 §3), с ADR 0007 на auto08, стенд и картинки на progon по ssh. ExecStart юнита bds-sat-<site>.service (окружение — /etc/bds-sat-<site>.env).
 #   - таймер срабатывает несколько раз в сутки; `sat tick` делает у каждой темы не больше одного шага,
 #     новые темы выбирает первым тактом недели сайта (с 00:00 МСК schedule.day), расход — в потолке недели;
 #   - SAT_FORCE=1 — полный прогон всех шагов (`sat run`), вручную через юнит;
@@ -32,7 +32,9 @@ others_mb() {
   done
   echo "$total"
 }
+# Стенд на другом хосте (ADR 0007, SAT_STAND_HOST): память проверяет ops/sat-remote.sh там.
 for try in 1 2 3 4; do
+  [ -n "${SAT_STAND_HOST:-}" ] && break
   used=$(others_mb)
   [ "$used" -le 6144 ] && break
   if [ "$try" = 4 ]; then

@@ -6,6 +6,7 @@ import { draftPaths } from "../generate/draft.ts";
 import { parseJson, type Llm } from "../llm/client.ts";
 import { render } from "../prompts/render.ts";
 import type { Db } from "../store/db.ts";
+import type { StandRunner } from "../remote/remote.ts";
 import { badNames, failed, runStand, shellExec, type Exec, type RunResults } from "./runner.ts";
 
 /** Шаг прогона: код статьи на стенде, до stand.maxFixes починок через LLM, настоящий вывод в статью. */
@@ -17,7 +18,15 @@ const TAIL = 4000;
 // обычный вызов дороже не становится.
 export const FIX_MAX_TOKENS = 48_000;
 
-export type StandDeps = { db: Db; cfg: SiteConfig; llm: Llm; promptDirs: string[]; exec?: Exec };
+export type StandDeps = {
+  db: Db;
+  cfg: SiteConfig;
+  llm: Llm;
+  promptDirs: string[];
+  exec?: Exec;
+  /** Прогон на хосте стенда (ADR 0007); без него — локально в cfg.stand.base. */
+  stand?: StandRunner;
+};
 type LogEntry = {
   attempt: number;
   rc?: Record<string, number>;
@@ -79,14 +88,16 @@ export async function checkDraft(
       parsed.files.set("run.sh", once.body);
       log.push({ attempt, warning: `из run.sh убран запуск ${once.removed.join(", ")}` });
     }
-    results = runStand(
-      join(cfg.stand.base, project),
-      project,
-      parsed.files,
-      outputs,
-      deps.exec ?? shellExec,
-      cfg.stand.pyRun,
-    );
+    results = deps.stand
+      ? deps.stand(project, parsed.files, outputs, cfg.stand.pyRun)
+      : runStand(
+          join(cfg.stand.base, project),
+          project,
+          parsed.files,
+          outputs,
+          deps.exec ?? shellExec,
+          cfg.stand.pyRun,
+        );
     log.push({
       attempt,
       rc: Object.fromEntries(Object.entries(results).map(([k, v]) => [k, v.rc])),
