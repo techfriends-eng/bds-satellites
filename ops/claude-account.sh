@@ -130,7 +130,7 @@ case "$MODE" in
       tmp=$(mktemp -p /dev/shm); trap 'shred -u "$tmp" 2>/dev/null || rm -f "$tmp"' EXIT
       sudo cat "$ENV" | T="$NEW" awk 'BEGIN{d=0} /^#?CLAUDE_CODE_OAUTH_TOKEN=/{ if(!d){print "CLAUDE_CODE_OAUTH_TOKEN=\"" ENVIRON["T"] "\""; d=1}; next } {print} END{ if(!d) print "CLAUDE_CODE_OAUTH_TOKEN=\"" ENVIRON["T"] "\"" }' >"$tmp"
       sudo install -m "$mode" -o "${own%:*}" -g "${own#*:}" "$tmp" "$ENV"
-      chk=$(val CLAUDE_CODE_OAUTH_TOKEN | fp)
+      chk=$(printf %s "$(val CLAUDE_CODE_OAUTH_TOKEN)" | fp)
       [ "$chk" = "$newfp" ] || { sudo cp -p "$ENV.bak-claude-$TS" "$ENV"; echo "   запись не сошлась — env возвращён"; exit 1; }
       echo "   токен $curfp → $newfp, бэкап $ENV.bak-claude-$TS"
     fi
@@ -143,7 +143,7 @@ case "$MODE" in
     [ "$unit" = active ] || [ "$unit" = activating ] && { echo "   идёт такт — пропуск, повторить позже"; exit 1; }
     sudo cp -p "$bak" "$ENV"
     sudo test -f "$LIM" && sudo mv "$LIM" "$LIM.rb-$TS"
-    echo "   env из $bak, токен $(val CLAUDE_CODE_OAUTH_TOKEN | fp), кэш лимитов убран"
+    echo "   env из $bak, токен $(printf %s "$(val CLAUDE_CODE_OAUTH_TOKEN)" | fp), кэш лимитов убран"
     probe
     ;;
 esac
@@ -245,6 +245,16 @@ case "$cmd" in
     if [ "$cmd" = apply ]; then
       [ -s "$TOKEN_FILE" ] || die "нет $TOKEN_FILE: сначала save"
       echo "новый токен: $(fp <"$TOKEN_FILE")"
+      # Предпроверка на Mac: отозванный или чужой токен не должен попасть на хосты.
+      cb=$(command -v "${CLAUDE_BIN:-claude}" || echo "$HOME/.local/bin/claude")
+      if [ -x "$cb" ]; then
+        pre=$(cd /tmp && CLAUDE_CODE_OAUTH_TOKEN=$(cat "$TOKEN_FILE") "$cb" -p 'Ответь одним словом: ok' \
+          --model haiku --output-format stream-json --verbose 2>&1 | grep '"type":"result"' | tail -1 || true)
+        case "$pre" in
+          *'"is_error":false'*) echo "предпроверка токена на Mac: ok" ;;
+          *) die "токен не принят Claude ($(printf %s "$pre" | sed -E 's/.*"result":"([^"]{0,160}).*/\1/')). Повторите claude setup-token и save" ;;
+        esac
+      fi
     fi
     rc=0
     for s in $sites; do run_site "$s" "$cmd" || rc=1; done
