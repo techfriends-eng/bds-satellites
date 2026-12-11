@@ -139,12 +139,13 @@ export function subscriptionAllows(
   if (l.status !== "allowed") return { ok: false, why: `подписка: статус ${l.status}` };
   const fh = l.fiveHour;
   const sd = l.sevenDay;
-  if (!fh || !sd) return { ok: false, why: "в событии лимитов нет окон five_hour и seven_day" };
+  // У планов без окна 5 ч (Ultra, с 11.12) в событии только seven_day: тогда проверяется одна неделя.
+  if (!sd) return { ok: false, why: "в событии лимитов нет окна seven_day" };
   const weekLeft = sd.resetsAt - now;
   const lastDay = weekLeft <= 24 * 3600;
   const fhMax = lastDay ? o.lastDayFiveHourMax : o.fiveHourMax;
   const pct = (x: number) => `${Math.round(x * 100)} %`;
-  if (fh.utilization >= fhMax) {
+  if (fh && fh.utilization >= fhMax) {
     return { ok: false, why: `окно 5 ч занято на ${pct(fh.utilization)}, порог ${pct(fhMax)}` };
   }
   const pace = Math.min(1, Math.max(0, 1 - weekLeft / WEEK));
