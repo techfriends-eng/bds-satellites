@@ -22,6 +22,8 @@ export type Limits = {
   sevenDay?: Window;
   /** Когда событие получено, unix-секунды. */
   at: number;
+  /** Последний `rate_limit_info` как есть — для разбора, когда окна не распознаны. */
+  raw?: Record<string, unknown>;
 };
 
 export type CliRun = (
@@ -80,7 +82,31 @@ export const spawnRun: CliRun = (args, input, { cwd, timeoutMs, env }) =>
 function window(w: unknown): Window | undefined {
   const x = w as { utilization?: unknown; resetsAt?: unknown; status?: unknown } | undefined;
   if (typeof x?.utilization !== "number" || typeof x.resetsAt !== "number") return undefined;
-  return { utilization: x.utilization, resetsAt: x.resetsAt, status: x.status as string };
+  // Доля 0..1; если CLI отдал проценты (>1) — переводим в долю.
+  const u = x.utilization > 1 ? x.utilization / 100 : x.utilization;
+  return { utilization: u, resetsAt: x.resetsAt, status: x.status as string };
+}
+
+/**
+ * Окна из `rate_limit_info` в двух формах CLI: `unifiedWindows.{five_hour,seven_day}` (2.1.326, 17.11)
+ * и плоская `{rateLimitType, utilization, resetsAt}` (тип SDKRateLimitInfo). Недельные разновидности
+ * (`seven_day_sonnet`, `seven_day_opus` …) идут в недельное окно, только если нет общего `seven_day`.
+ */
+export function windowsOf(info: Record<string, unknown>): { fiveHour?: Window; sevenDay?: Window } {
+  const win = (info.unifiedWindows ?? {}) as Record<string, unknown>;
+  let fiveHour = window(win.five_hour);
+  let sevenDay = window(win.seven_day);
+  if (!sevenDay) {
+    for (const [k, v] of Object.entries(win)) {
+      if (k.startsWith("seven_day") && k !== "seven_day_overage_included") sevenDay ??= window(v);
+    }
+  }
+  const type = typeof info.rateLimitType === "string" ? info.rateLimitType : "";
+  const flat = window(info);
+  if (flat && type === "five_hour") fiveHour ??= flat;
+  else if (flat && type.startsWith("seven_day") && type !== "seven_day_overage_included")
+    sevenDay ??= flat;
+  return { fiveHour, sevenDay };
 }
 
 /** Разбор вывода `claude -p --output-format stream-json --verbose`: ответ и последнее событие лимитов. */
@@ -97,12 +123,14 @@ export function parseStream(stdout: string, alias: string, now: number): CliResu
     }
     if (ev.type === "rate_limit_event") {
       const info = (ev.rate_limit_info ?? {}) as Record<string, unknown>;
-      const win = (info.unifiedWindows ?? {}) as Record<string, unknown>;
+      const w = windowsOf(info);
+      // Событий бывает несколько, и не в каждом все окна: окна копятся, статус — последний.
       limits = {
         status: String(info.status ?? ""),
-        fiveHour: window(win.five_hour),
-        sevenDay: window(win.seven_day),
+        fiveHour: w.fiveHour ?? limits?.fiveHour,
+        sevenDay: w.sevenDay ?? limits?.sevenDay,
         at: now,
+        raw: info,
       };
     } else if (ev.type === "result") result = ev;
   }
@@ -139,17 +167,19 @@ export function subscriptionAllows(
   if (l.status !== "allowed") return { ok: false, why: `подписка: статус ${l.status}` };
   const fh = l.fiveHour;
   const sd = l.sevenDay;
-  // У планов без окна 5 ч (Ultra, с 11.12) в событии только seven_day: тогда проверяется одна неделя.
-  if (!sd) return { ok: false, why: "в событии лимитов нет окна seven_day" };
-  const weekLeft = sd.resetsAt - now;
-  const lastDay = weekLeft <= 24 * 3600;
+  // Правило владельца 11.12: сначала подписка. Проверяем те окна, что пришли: у Ultra бывает только
+  // seven_day, а бывает событие вовсе без окон. Без окон решает статус: allowed — можно,
+  // allowed_warning и rejected отсечены выше.
+  if (!sd && !fh) return { ok: true, why: "" };
+  const weekLeft = sd ? sd.resetsAt - now : WEEK;
+  const lastDay = sd !== undefined && weekLeft <= 24 * 3600;
   const fhMax = lastDay ? o.lastDayFiveHourMax : o.fiveHourMax;
   const pct = (x: number) => `${Math.round(x * 100)} %`;
   if (fh && fh.utilization >= fhMax) {
     return { ok: false, why: `окно 5 ч занято на ${pct(fh.utilization)}, порог ${pct(fhMax)}` };
   }
   const pace = Math.min(1, Math.max(0, 1 - weekLeft / WEEK));
-  if (!lastDay && sd.utilization > pace) {
+  if (sd && !lastDay && sd.utilization > pace) {
     return {
       ok: false,
       why: `неделя занята на ${pct(sd.utilization)}, равномерный темп ${pct(pace)}`,
@@ -232,7 +262,9 @@ export function createClaudeCli(
           `${(err as Error).message}; код ${r.code}${tail ? `; stderr: ${tail.slice(0, 300)}` : ""}`,
         );
       }
-      remember(res.limits);
+      // Успешный ответ по подписке без события лимитов: сам CLI пустил вызов, считаем статус allowed,
+      // чтобы не тратить пробу на каждый этап.
+      remember(res.limits ?? { status: "allowed", at: clock() });
       return res;
     } finally {
       rmSync(dir, { recursive: true, force: true });

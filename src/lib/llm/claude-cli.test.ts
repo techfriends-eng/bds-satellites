@@ -8,6 +8,7 @@ import {
   createClaudeCli,
   parseStream,
   subscriptionAllows,
+  windowsOf,
   type CliRun,
   type Limits,
 } from "./claude-cli.ts";
@@ -112,8 +113,89 @@ test("подписка без окна 5 ч (Ultra): проверяется то
   });
   assert.equal(subscriptionAllows(week(0.03, 100), NOW, o).ok, true);
   assert.match(subscriptionAllows(week(0.5, 100), NOW, o).why, /темп 40 %/);
+  // Событие без окон (kafka 11.12 18:00, offers 12.12 02:29): решает статус
   const none: Limits = { status: "allowed", at: NOW };
-  assert.match(subscriptionAllows(none, NOW, o).why, /нет окна seven_day/);
+  assert.deepEqual(subscriptionAllows(none, NOW, o), { ok: true, why: "" });
+  assert.equal(subscriptionAllows({ status: "allowed_warning", at: NOW }, NOW, o).ok, false);
+  // Только окно 5 ч: проверяется порог 5 ч
+  const five = (u: number): Limits => ({
+    status: "allowed",
+    fiveHour: { utilization: u, resetsAt: NOW + H },
+    at: NOW,
+  });
+  assert.equal(subscriptionAllows(five(0.1), NOW, o).ok, true);
+  assert.match(subscriptionAllows(five(0.5), NOW, o).why, /50 %, порог 30 %/);
+});
+
+test("windowsOf: плоская форма SDKRateLimitInfo, недельные разновидности, проценты", () => {
+  const flat = windowsOf({
+    status: "allowed",
+    rateLimitType: "seven_day",
+    utilization: 0.2,
+    resetsAt: NOW + H,
+  });
+  assert.equal(flat.sevenDay?.utilization, 0.2);
+  assert.equal(flat.fiveHour, undefined);
+  const sonnet = windowsOf({
+    rateLimitType: "seven_day_sonnet",
+    utilization: 17,
+    resetsAt: NOW + H,
+  });
+  assert.equal(sonnet.sevenDay?.utilization, 0.17);
+  const five = windowsOf({ rateLimitType: "five_hour", utilization: 0.3, resetsAt: NOW + H });
+  assert.equal(five.fiveHour?.utilization, 0.3);
+  assert.equal(
+    windowsOf({ rateLimitType: "overage", utilization: 0.9, resetsAt: NOW }).sevenDay,
+    undefined,
+  );
+  const nested = windowsOf({
+    unifiedWindows: { seven_day_opus: { utilization: 0.4, resetsAt: NOW + H } },
+  });
+  assert.equal(nested.sevenDay?.utilization, 0.4);
+});
+
+test("parseStream: окна из нескольких событий копятся, статус последний", () => {
+  const ev = (info: object) => JSON.stringify({ type: "rate_limit_event", rate_limit_info: info });
+  const res = JSON.stringify({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    result: "ok",
+    usage: {},
+  });
+  const out = [
+    ev({
+      status: "allowed",
+      rateLimitType: "seven_day",
+      utilization: 0.2,
+      resetsAt: NOW + 100 * H,
+    }),
+    ev({ status: "allowed", rateLimitType: "five_hour", utilization: 0.1, resetsAt: NOW + H }),
+    res,
+  ].join("\n");
+  const l = parseStream(out, "haiku", NOW).limits;
+  assert.equal(l?.sevenDay?.utilization, 0.2);
+  assert.equal(l?.fiveHour?.utilization, 0.1);
+  assert.equal(l?.raw?.rateLimitType, "five_hour");
+});
+
+test("claude-cli: успешный ответ без события лимитов — статус allowed, повторной пробы нет", async () => {
+  const res = JSON.stringify({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    result: "ok",
+    usage: {},
+  });
+  let n = 0;
+  const run: CliRun = async () => {
+    n++;
+    return { code: 0, stdout: res + "\n", stderr: "" };
+  };
+  const cli = createClaudeCli(CLI_DEFAULTS, null, {}, run, () => NOW);
+  assert.deepEqual(await cli.allowed(), { ok: true, why: "" });
+  await cli.allowed();
+  assert.equal(n, 1);
 });
 
 test("claude-cli: проба при пустых сведениях, лимиты в файл, вызов изолирован", async () => {
