@@ -12,6 +12,7 @@ import {
   leadTerms,
   leadTermsOf,
   normalizeArticle,
+  headingGaps,
   parseArticle,
   SOLUTION_SUMMARY,
   setFile,
@@ -297,4 +298,15 @@ test("ответ с разметкой вызова инструмента — �
     () => splitAnswer("=====ARTICLE=====\n<p>a</p>\n=====META=====\n# m\n</｜DSML｜ parameter>"),
     /DSML/,
   );
+});
+
+test("headingGaps: &nbsp; вплотную перед h2/h3, повтор стабилен, <pre> не трогаем", () => {
+  const html =
+    "<p>Лид.</p>\n<h2>Раз</h2>\n<p>a</p>\n&nbsp;\n\n<h3>Два</h3>\n<pre><code>\n<h2>x</h2>\n</code></pre>\n<h2>Три</h2>";
+  const out = headingGaps(html);
+  assert.equal(
+    out,
+    "<p>Лид.</p>\n&nbsp;\n<h2>Раз</h2>\n<p>a</p>\n&nbsp;\n<h3>Два</h3>\n<pre><code>\n<h2>x</h2>\n</code></pre>\n&nbsp;\n<h2>Три</h2>",
+  );
+  assert.equal(headingGaps(out), out);
 });

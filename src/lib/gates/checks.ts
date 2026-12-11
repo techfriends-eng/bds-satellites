@@ -13,6 +13,12 @@ export function stripForText(html: string): string {
     .replace(/&nbsp;/g, " ");
 }
 
+/**
+ * Проверки линтера, которые не держат статью спутника: SEO-мелочь, ради которой не стоит переписывать
+ * готовую статью моделью (решение автора 11.12, spark 830). Остаются в detail как предупреждение.
+ */
+export const SOFT_LINT = new Set(["Главный ключ в первом предложении"]);
+
 /** Оформление — форк линтера блога, профиль sat (lint/sat_lint.py). Отчёт JSON — его провалы. */
 export function lint(
   lintPy: string,
@@ -37,7 +43,9 @@ export function lint(
       style: ["линтер не отработал"], // стиль не проверен — не публикуем
     };
   }
-  const failed = report.failed_items ?? [];
+  // Мягкие проверки линтера: провал пишется в detail, но не держит статью (решение автора 11.12).
+  const soft = (report.failed_items ?? []).filter((f) => SOFT_LINT.has(f));
+  const failed = (report.failed_items ?? []).filter((f) => !SOFT_LINT.has(f));
   // Провалы стиля — с цитатами: переписыванию нужно видеть, какие именно двоеточия убрать.
   const style = report.style_failed ?? [];
   // Правке нужны числа и ключ: «Объём 1500-2600 слов» без счёта — и модель недобирает 2 слова
@@ -54,9 +62,10 @@ export function lint(
         return `${f}: сразу под <h2>Референсные ссылки</h2> список <ul> из 3–5 <li>, без абзацев`;
       return f;
     });
+  const warn = soft.length ? `; предупреждение: ${soft.join("; ")}` : "";
   return {
     ok: failed.length === 0,
-    detail: failed.length ? [...style, ...other].join("; ") : `слов ${report.words}`,
+    detail: (failed.length ? [...style, ...other].join("; ") : `слов ${report.words}`) + warn,
     failed,
     style,
   };

@@ -227,9 +227,40 @@ export function leadTerms(html: string, terms: string[]): string {
  * кнопки решений, имена в code, таблицы.
  */
 export function normalizeArticle(html: string, terms: string[] = []): string {
-  return unwrapBlocks(
-    refsSection(bodyColons(tableLayout(codeIdents(solutionButtons(leadTerms(html, terms)))))),
+  return headingGaps(
+    unwrapBlocks(
+      refsSection(bodyColons(tableLayout(codeIdents(solutionButtons(leadTerms(html, terms)))))),
+    ),
   );
+}
+
+/**
+ * Строка `&nbsp;` перед каждым `<h2>`/`<h3>` (линтер: «Отступ &nbsp; перед заголовками»). Механика, а не
+ * повод переписывать статью моделью (решение автора 11.12: spark 462, 830 ушли в gate_failed только из-за неё).
+ * Вызывается после unwrapBlocks: один блок — одна строка. Внутри `<pre>` не трогаем.
+ */
+export function headingGaps(html: string): string {
+  return html
+    .split(/(<pre[\s\S]*?<\/pre>)/)
+    .map((part, i) => {
+      if (i % 2) return part;
+      const out: string[] = [];
+      for (const line of part.split("\n")) {
+        if (/^\s*<h[23]>/.test(line)) {
+          let j = out.length - 1;
+          while (j >= 0 && !out[j].trim()) j--;
+          if (j < 0 || out[j].trim() !== "&nbsp;") {
+            // Пустые строки между блоками линтер считает строками: `&nbsp;` ставим вплотную к заголовку.
+            out.push("&nbsp;");
+          } else if (j !== out.length - 1) {
+            out.splice(j + 1);
+          }
+        }
+        out.push(line);
+      }
+      return out.join("\n");
+    })
+    .join("");
 }
 
 // Порт lint/wiki_unwrap.py (копия bds-content): один блок — одна строка файла, <pre> не трогаем.
