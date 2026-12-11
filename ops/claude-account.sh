@@ -158,7 +158,7 @@ fp() { sha256sum | cut -c1-8; }
 D="$HOME/.config/claude-prod"; F="$D/token"; BIN=/usr/local/lib/claude-prod/bin
 cur=$( [ -s "$F" ] && fp <"$F" || echo "нет")
 shim=$( [ -x "$BIN/claude" ] && echo "есть" || echo "нет")
-echo "== wsa100: токен $cur, обёртка $shim, обычный claude: $(command -v claude || echo нет)"
+echo "== wsa100: токен $cur, обёртка $shim, обычный claude: $(PATH="$PATH:$HOME/.npm-global/bin:$HOME/.local/bin" command -v claude || echo нет)"
 probe() {
   timeout 180 /usr/local/bin/claude-prod -p 'Ответь одним словом: ok' --model haiku --output-format stream-json --verbose 2>&1 |
   python3 -c 'import json,sys,datetime as d
@@ -200,7 +200,8 @@ CLAUDE_CODE_OAUTH_TOKEN=$(cat "$f"); export CLAUDE_CODE_OAUTH_TOKEN
 export BDS_CLAUDE_ACCOUNT=prod
 p=$(printf %s "$PATH" | tr ':' '
 ' | grep -vx /usr/local/lib/claude-prod/bin | paste -sd: -)
-real=$(PATH="$p" command -v claude) || { echo "claude-prod: claude не найден" >&2; exit 2; }
+real=$(PATH="$p:$HOME/.npm-global/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin" command -v claude) ||
+  { echo "claude-prod: claude не найден" >&2; exit 2; }
 PATH="$p" exec "$real" "$@"
 SH
     sudo install -d -m 755 "$BIN"
