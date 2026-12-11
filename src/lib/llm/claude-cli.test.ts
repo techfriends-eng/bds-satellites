@@ -103,6 +103,19 @@ test("подписка: порог 5 ч, темп недели, последни
   assert.equal(subscriptionAllows(limits(0.65, 0.5, 20), NOW, o).ok, false);
 });
 
+test("подписка без окна 5 ч (Ultra): проверяется только темп недели", () => {
+  const o = CLI_DEFAULTS;
+  const week = (u: number, weekLeftH: number): Limits => ({
+    status: "allowed",
+    sevenDay: { utilization: u, resetsAt: NOW + weekLeftH * H },
+    at: NOW,
+  });
+  assert.equal(subscriptionAllows(week(0.03, 100), NOW, o).ok, true);
+  assert.match(subscriptionAllows(week(0.5, 100), NOW, o).why, /темп 40 %/);
+  const none: Limits = { status: "allowed", at: NOW };
+  assert.match(subscriptionAllows(none, NOW, o).why, /нет окна seven_day/);
+});
+
 test("claude-cli: проба при пустых сведениях, лимиты в файл, вызов изолирован", async () => {
   const dir = mkdtempSync(join(tmpdir(), "sat-cli-test-"));
   const file = join(dir, "claude-limits.json");
