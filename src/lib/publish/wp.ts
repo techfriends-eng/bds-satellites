@@ -135,18 +135,6 @@ export async function unschedulePost(
   if (!res.ok) throw new WpError(`POST posts/${postId} status=draft`, res.status, await res.text());
 }
 
-/** Только тело поста: заголовок, статус и дата остаются как есть (toolkit updateEntry шлёт и заголовок). */
-export async function updateContent(
-  baseUrl: string,
-  creds: WpCredentials,
-  postId: number,
-  html: string,
-  doFetch: typeof fetch = fetch,
-): Promise<void> {
-  const res = await wpRest(baseUrl, creds, "POST", postId, doFetch, { content: html });
-  if (!res.ok) throw new WpError(`POST posts/${postId} content`, res.status, await res.text());
-}
-
 type PublishDeps = {
   db: Db;
   cfg: SiteConfig;
