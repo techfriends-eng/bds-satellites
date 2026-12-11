@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# Перевод моделей claude-cli сайтов-спутников на другой аккаунт Claude (токен `claude setup-token`).
-# Запускает владелец на своём Mac (bash 3.2 подходит). Хосты: kafka — auto08, spark и python — progon
-# (через wsa100). Секретов в аргументах и выводе нет: токен идёт в ssh только через stdin, в выводе —
+# Перевод боевого потока на отдельный аккаунт Claude (токен `claude setup-token`).
+# Запускает владелец на своём Mac (bash 3.2 подходит). Цели:
+#   kafka, offers — auto08 (/etc/bds-sat-kafka.env, /etc/bds-offers.env), модели claude-cli:;
+#   spark, python — progon через wsa100;
+#   wsa100 — боевые сессии Claude Code (Wiki, Blog, scout): обёртка claude-prod и каталог
+#     /usr/local/lib/claude-prod/bin с `claude`, который берёт токен боевого аккаунта (он старше /login). Секретов в аргументах и выводе нет: токен идёт в ssh только через stdin, в выводе —
 # отпечаток sha256 (8 символов).
 #
 #   claude-account.sh save                    токен из буфера обмена → ~/.config/sat/claude-prod.token (600)
 #   claude-account.sh check    [сайты]        что стоит сейчас: отпечаток токена, кэш лимитов, таймер
 #   claude-account.sh apply    [сайты]        бэкап env, замена токена, сброс кэша лимитов, проба подписки
 #   claude-account.sh rollback [сайты]        вернуть env из последнего бэкапа, сбросить кэш лимитов
-# Сайты: kafka spark python (по умолчанию все три).
+# Цели: kafka spark python offers wsa100 (по умолчанию все).
 # START_PROGON=1 — включить progon через stand_progon.sh up на wsa100, если он спит (гасит сторож простоя).
 #
 # Идемпотентно: apply при уже стоящем новом токене только пробует подписку. Идущий такт (юнит active)
@@ -29,9 +32,10 @@ die() { echo "ошибка: $*" >&2; exit 2; }
 
 host_of() {
   case "$1" in
-    kafka) echo auto08 ;;
+    kafka | offers) echo auto08 ;;
     spark | python) echo progon ;;
-    *) die "неизвестный сайт $1 (есть kafka spark python)" ;;
+    wsa100) echo wsa100 ;;
+    *) die "неизвестная цель $1 (есть kafka spark python offers wsa100)" ;;
   esac
 }
 
@@ -39,6 +43,8 @@ host_of() {
 remote() { # host, затем stdin
   if [ "$1" = auto08 ]; then
     ssh -T -o BatchMode=yes -o ConnectTimeout=10 "$AUTO08" bash -s
+  elif [ "$1" = wsa100 ]; then
+    ssh -T -o BatchMode=yes -o ConnectTimeout=10 "$WSA" bash -s
   else
     ssh -T -o BatchMode=yes -o ConnectTimeout=10 "$WSA" ssh -T -o BatchMode=yes -o ConnectTimeout=10 progon bash -s
   fi
@@ -65,7 +71,8 @@ ensure_progon() {
 remote_body() { # site mode token
   cat <<'EOS'
 set -euo pipefail
-U="bds-sat-$SITE"; ENV="/etc/$U.env"
+case "$SITE" in offers) U=bds-offers ;; *) U="bds-sat-$SITE" ;; esac
+ENV="/etc/$U.env"
 fp() { sha256sum | cut -c1-8; }
 val() { sudo sed -n "s/^$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}\$/\1/p" "$ENV" | tail -1; }
 [ -f "$ENV" ] || { echo "$SITE@$(hostname): нет $ENV"; exit 3; }
@@ -143,6 +150,72 @@ esac
 EOS
 }
 
+# wsa100: токен в ~/.config/claude-prod/token пользователя ubuntu, обёртки в /usr/local.
+wsa_body() {
+  cat <<'EOS'
+set -euo pipefail
+fp() { sha256sum | cut -c1-8; }
+D="$HOME/.config/claude-prod"; F="$D/token"; BIN=/usr/local/lib/claude-prod/bin
+cur=$( [ -s "$F" ] && fp <"$F" || echo "нет")
+shim=$( [ -x "$BIN/claude" ] && echo "есть" || echo "нет")
+echo "== wsa100: токен $cur, обёртка $shim, обычный claude: $(command -v claude || echo нет)"
+probe() {
+  timeout 180 /usr/local/bin/claude-prod -p 'Ответь одним словом: ok' --model haiku --output-format stream-json --verbose 2>&1 |
+  python3 -c 'import json,sys,datetime as d
+lim=None; res=None
+for line in sys.stdin:
+    line=line.strip()
+    if not line.startswith("{"): continue
+    try: e=json.loads(line)
+    except Exception: continue
+    if e.get("type")=="rate_limit_event": lim=e.get("rate_limit_info") or {}
+    elif e.get("type")=="result": res=e
+t=lambda x: d.datetime.fromtimestamp(x, d.timezone.utc).strftime("%d.%m %H:%M UTC") if x else "?"
+if not res or res.get("is_error"):
+    print("ПРОБА: ОШИБКА —", str((res or {}).get("result") or "нет result")[:200]); sys.exit(1)
+if not lim: print("ПРОБА: ответ есть, событий лимитов нет"); sys.exit(1)
+w=lim.get("unifiedWindows") or {}; f=w.get("five_hour") or {}; s=w.get("seven_day") or {}
+print("ПРОБА: ok, статус %s, 5 ч %d %%, неделя %d %% (сброс %s)" % (lim.get("status"), round(f.get("utilization",0)*100), round(s.get("utilization",0)*100), t(s.get("resetsAt"))))'
+}
+case "$MODE" in
+  check) exit 0 ;;
+  apply)
+    install -d -m 700 "$D"
+    newfp=$(printf %s "$NEW" | fp)
+    if [ "$cur" != "$newfp" ]; then
+      [ -s "$F" ] && cp -p "$F" "$F.bak-$TS"
+      (umask 077; printf %s "$NEW" >"$F.tmp" && mv "$F.tmp" "$F")
+      echo "   токен $cur → $newfp"
+    fi
+    tmp=$(mktemp)
+    cat >"$tmp" <<'SH'
+#!/usr/bin/env bash
+# Claude Code на боевом аккаунте (bds-satellites ops/claude-account.sh). CLAUDE_CODE_OAUTH_TOKEN
+# старше входа /login, поэтому сессия идёт на боевой аккаунт, а обычный `claude` — на аккаунт разработки.
+set -euo pipefail
+f="${CLAUDE_PROD_TOKEN_FILE:-$HOME/.config/claude-prod/token}"
+[ -r "$f" ] || { echo "claude-prod: нет $f" >&2; exit 2; }
+unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
+CLAUDE_CODE_OAUTH_TOKEN=$(cat "$f"); export CLAUDE_CODE_OAUTH_TOKEN
+export BDS_CLAUDE_ACCOUNT=prod
+p=$(printf %s "$PATH" | tr ':' '
+' | grep -vx /usr/local/lib/claude-prod/bin | paste -sd: -)
+real=$(PATH="$p" command -v claude) || { echo "claude-prod: claude не найден" >&2; exit 2; }
+PATH="$p" exec "$real" "$@"
+SH
+    sudo install -d -m 755 "$BIN"
+    sudo install -m 755 "$tmp" "$BIN/claude"; sudo ln -sf "$BIN/claude" /usr/local/bin/claude-prod; rm -f "$tmp"
+    echo "   обёртка: /usr/local/bin/claude-prod и $BIN/claude"
+    probe
+    ;;
+  rollback)
+    sudo rm -f /usr/local/bin/claude-prod "$BIN/claude"
+    echo "   обёртка снята, токен оставлен в $F (удалить: rm $F)"
+    ;;
+esac
+EOS
+}
+
 run_site() { # site mode
   local site=$1 mode=$2 host new=""
   host=$(host_of "$site")
@@ -150,12 +223,12 @@ run_site() { # site mode
   if [ "$host" = progon ]; then ensure_progon || return 1; fi
   {
     printf 'SITE=%q\nMODE=%q\nTS=%q\nNEW=%q\n' "$site" "$mode" "$TS" "$new"
-    remote_body
+    if [ "$host" = wsa100 ]; then wsa_body; else remote_body; fi
   } | remote "$host"
 }
 
 cmd=${1:-}; shift || true
-sites="${*:-kafka spark python}"
+sites="${*:-kafka offers wsa100 spark python}"
 
 case "$cmd" in
   save)

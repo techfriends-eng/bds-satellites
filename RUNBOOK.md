@@ -73,7 +73,8 @@ supan8n недоступен — план и статья идут без фра
 Нет токена, бинаря или порог занят — этап уходит на следующую модель списка; последние сведения о лимитах —
 `$SAT_STATE_DIR/claude-limits.json`.
 
-Смена аккаунта подписки (токен другого аккаунта для всех сайтов) — `ops/claude-account.sh` с Mac владельца:
+Смена аккаунта подписки (токен боевого аккаунта для сайтов, bds-offers и боевых сессий Claude Code на wsa100 через
+обёртку `claude-prod`) — `ops/claude-account.sh` с Mac владельца:
 `save` (токен из буфера после `claude setup-token`), `check`, `apply`, `rollback`. Токен идёт в ssh только через
 stdin, в выводе — отпечаток sha256. `apply` делает бэкап `/etc/bds-sat-<site>.env.bak-claude-<время>`, меняет
 `CLAUDE_CODE_OAUTH_TOKEN`, убирает `claude-limits.json` (защита квоты сделает пробу уже на новом аккаунте) и

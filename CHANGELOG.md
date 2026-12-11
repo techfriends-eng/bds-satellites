@@ -6,7 +6,8 @@
 
 ### Добавлено
 
-- `ops/claude-account.sh`: перевод моделей `claude-cli:` всех сайтов на другой аккаунт Claude с Mac владельца
+- `ops/claude-account.sh`: перевод моделей `claude-cli:` сайтов и bds-offers, а также боевых сессий Claude Code
+  на wsa100 (обёртка `claude-prod`) на отдельный аккаунт Claude с Mac владельца
   (`save`, `check`, `apply`, `rollback`): бэкап env, замена токена через stdin, сброс кэша лимитов, проба подписки.
   Код конвейера не меняется. RUNBOOK §4.
 
