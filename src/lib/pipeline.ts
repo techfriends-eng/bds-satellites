@@ -39,7 +39,7 @@ import {
   TIMER_COMMANDS,
   weekSpent,
 } from "./llm/client.ts";
-import { postGone, publishDraft, trashPost, unschedulePost, updateContent } from "./publish/wp.ts";
+import { postGone, publishDraft, trashPost, unschedulePost } from "./publish/wp.ts";
 import { relink } from "./publish/relink.ts";
 import { manualPath, mediumFeedUrl } from "./research/source.ts";
 import { pick, score } from "./select/rank.ts";
@@ -841,7 +841,10 @@ async function relinkCommand(
       cfg,
       entry: (id) => wp.getEntryStatus(id, creds),
       raw: (id) => wp.rawContent(id, creds),
-      write: (id, html) => updateContent(baseUrl, creds, id, html),
+      // без title toolkit (0.16.1+) не трогает заголовок
+      write: async (id, html) => {
+        await wp.updateEntry(id, { contentHtml: html }, creds);
+      },
     },
     apply,
     extra,
