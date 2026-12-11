@@ -9,6 +9,7 @@ import {
   parseStream,
   subscriptionAllows,
   windowsOf,
+  worstStatus,
   type CliRun,
   type Limits,
 } from "./claude-cli.ts";
@@ -238,4 +239,82 @@ test("claude-cli: проба упала — отказ с причиной, а �
   const res = await cli.allowed();
   assert.equal(res.ok, false);
   assert.match(res.why, /проба подписки не удалась: .*нет result; код 1; stderr: Invalid API key/);
+});
+
+test("parseStream: статус наихудший по событиям, общее seven_day не вытесняется разновидностью", () => {
+  const ev = (info: object) => JSON.stringify({ type: "rate_limit_event", rate_limit_info: info });
+  const res = JSON.stringify({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    result: "ok",
+    usage: {},
+  });
+  const out = [
+    ev({
+      status: "allowed_warning",
+      rateLimitType: "seven_day",
+      utilization: 0.9,
+      resetsAt: NOW + H,
+    }),
+    ev({
+      status: "allowed",
+      rateLimitType: "seven_day_sonnet",
+      utilization: 0.1,
+      resetsAt: NOW + H,
+    }),
+    ev({
+      status: "allowed",
+      rateLimitType: "seven_day_overage_included",
+      utilization: 0.0,
+      resetsAt: NOW + H,
+    }),
+    res,
+  ].join("\n");
+  const l = parseStream(out, "haiku", NOW).limits;
+  assert.equal(l?.status, "allowed_warning");
+  assert.equal(l?.sevenDay?.utilization, 0.9);
+  assert.equal(l?.sevenDayGeneral, true);
+  // Разновидность раньше общего: общее её заменяет
+  const out2 = [
+    ev({ status: "allowed", rateLimitType: "seven_day_opus", utilization: 0.1, resetsAt: NOW + H }),
+    ev({ status: "allowed", rateLimitType: "seven_day", utilization: 0.6, resetsAt: NOW + H }),
+    res,
+  ].join("\n");
+  assert.equal(parseStream(out2, "haiku", NOW).limits?.sevenDay?.utilization, 0.6);
+  assert.equal(worstStatus("allowed", "rejected"), "rejected");
+  assert.equal(worstStatus("rejected", "allowed"), "rejected");
+  assert.equal(worstStatus("allowed", "allowed"), "allowed");
+  assert.equal(
+    windowsOf({ rateLimitType: "seven_day", utilization: NaN, resetsAt: NOW }).sevenDay,
+    undefined,
+  );
+});
+
+test("claude-cli: ответ без события лимитов не стирает свежие окна", async () => {
+  const empty = JSON.stringify({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    result: "ok",
+    usage: {},
+  });
+  let n = 0;
+  const run: CliRun = async () => {
+    n++;
+    return {
+      code: 0,
+      stdout: n === 1 ? stream({ five: 0.1, week: 0.9 }) : empty + "\n",
+      stderr: "",
+    };
+  };
+  let now = NOW;
+  const cli = createClaudeCli(CLI_DEFAULTS, null, {}, run, () => now);
+  assert.equal((await cli.allowed()).ok, false, "неделя 90 % при темпе 40 %");
+  now += 60;
+  await cli.ask("haiku", "s", "u");
+  // Окна остались — решение по-прежнему по ним, а не «allowed без окон»
+  now += 60;
+  assert.match((await cli.allowed()).why, /неделя занята на 90 %/);
+  assert.equal(n, 2);
 });

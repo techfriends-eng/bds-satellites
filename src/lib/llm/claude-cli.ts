@@ -22,6 +22,8 @@ export type Limits = {
   sevenDay?: Window;
   /** Когда событие получено, unix-секунды. */
   at: number;
+  /** true — `sevenDay` из общего окна `seven_day`, а не из разновидности. */
+  sevenDayGeneral?: boolean;
   /** Последний `rate_limit_info` как есть — для разбора, когда окна не распознаны. */
   raw?: Record<string, unknown>;
 };
@@ -82,6 +84,7 @@ export const spawnRun: CliRun = (args, input, { cwd, timeoutMs, env }) =>
 function window(w: unknown): Window | undefined {
   const x = w as { utilization?: unknown; resetsAt?: unknown; status?: unknown } | undefined;
   if (typeof x?.utilization !== "number" || typeof x.resetsAt !== "number") return undefined;
+  if (!Number.isFinite(x.utilization) || !Number.isFinite(x.resetsAt)) return undefined;
   // Доля 0..1; если CLI отдал проценты (>1) — переводим в долю.
   const u = x.utilization > 1 ? x.utilization / 100 : x.utilization;
   return { utilization: u, resetsAt: x.resetsAt, status: x.status as string };
@@ -92,21 +95,35 @@ function window(w: unknown): Window | undefined {
  * и плоская `{rateLimitType, utilization, resetsAt}` (тип SDKRateLimitInfo). Недельные разновидности
  * (`seven_day_sonnet`, `seven_day_opus` …) идут в недельное окно, только если нет общего `seven_day`.
  */
-export function windowsOf(info: Record<string, unknown>): { fiveHour?: Window; sevenDay?: Window } {
+export function windowsOf(info: Record<string, unknown>): {
+  fiveHour?: Window;
+  sevenDay?: Window;
+  /** true — недельное окно общее (`seven_day`), а не разновидность. */
+  sevenDayGeneral: boolean;
+} {
   const win = (info.unifiedWindows ?? {}) as Record<string, unknown>;
-  let fiveHour = window(win.five_hour);
-  let sevenDay = window(win.seven_day);
-  if (!sevenDay) {
-    for (const [k, v] of Object.entries(win)) {
-      if (k.startsWith("seven_day") && k !== "seven_day_overage_included") sevenDay ??= window(v);
-    }
-  }
   const type = typeof info.rateLimitType === "string" ? info.rateLimitType : "";
   const flat = window(info);
+  let fiveHour = window(win.five_hour);
+  let sevenDay = window(win.seven_day);
+  if (!sevenDay && flat && type === "seven_day") sevenDay = flat;
+  const sevenDayGeneral = sevenDay !== undefined;
+  const variant = (k: string) => k.startsWith("seven_day_") && k !== "seven_day_overage_included";
+  if (!sevenDay) {
+    for (const [k, v] of Object.entries(win)) if (variant(k)) sevenDay ??= window(v);
+  }
   if (flat && type === "five_hour") fiveHour ??= flat;
-  else if (flat && type.startsWith("seven_day") && type !== "seven_day_overage_included")
-    sevenDay ??= flat;
-  return { fiveHour, sevenDay };
+  else if (flat && variant(type)) sevenDay ??= flat;
+  return { fiveHour, sevenDay, sevenDayGeneral };
+}
+
+const STATUS_RANK: Record<string, number> = { allowed: 0, allowed_warning: 2, rejected: 3 };
+
+/** Наихудший статус из двух: rejected > allowed_warning > прочий не-allowed > allowed. */
+export function worstStatus(a: string | undefined, b: string): string {
+  if (a === undefined) return b;
+  const r = (x: string) => STATUS_RANK[x] ?? 1;
+  return r(b) > r(a) ? b : a;
 }
 
 /** Разбор вывода `claude -p --output-format stream-json --verbose`: ответ и последнее событие лимитов. */
@@ -124,11 +141,15 @@ export function parseStream(stdout: string, alias: string, now: number): CliResu
     if (ev.type === "rate_limit_event") {
       const info = (ev.rate_limit_info ?? {}) as Record<string, unknown>;
       const w = windowsOf(info);
-      // Событий бывает несколько, и не в каждом все окна: окна копятся, статус — последний.
+      // Событий бывает несколько (по бакетам), и не в каждом все окна: окна копятся, статус — наихудший.
+      // Общее seven_day не заменяется разновидностью (seven_day_sonnet …) из следующего события.
+      const prev = limits;
+      const keepWeek = prev?.sevenDay !== undefined && (prev.sevenDayGeneral || !w.sevenDayGeneral);
       limits = {
-        status: String(info.status ?? ""),
-        fiveHour: w.fiveHour ?? limits?.fiveHour,
-        sevenDay: w.sevenDay ?? limits?.sevenDay,
+        status: worstStatus(prev?.status, String(info.status ?? "")),
+        fiveHour: w.fiveHour ?? prev?.fiveHour,
+        sevenDay: keepWeek || !w.sevenDay ? prev?.sevenDay : w.sevenDay,
+        sevenDayGeneral: keepWeek || !w.sevenDay ? prev?.sevenDayGeneral : w.sevenDayGeneral,
         at: now,
         raw: info,
       };
@@ -263,8 +284,11 @@ export function createClaudeCli(
         );
       }
       // Успешный ответ по подписке без события лимитов: сам CLI пустил вызов, считаем статус allowed,
-      // чтобы не тратить пробу на каждый этап.
-      remember(res.limits ?? { status: "allowed", at: clock() });
+      // чтобы не тратить пробу на каждый этап. Свежие окна прошлого события остаются со своим `at`
+      // (устареют вовремя), устаревшие не переносятся.
+      if (res.limits) remember(res.limits);
+      else if (limits && clock() - limits.at <= opts.maxAgeMin * 60) remember(limits);
+      else remember({ status: "allowed", at: clock() });
       return res;
     } finally {
       rmSync(dir, { recursive: true, force: true });
