@@ -22,6 +22,10 @@ export type Limits = {
   sevenDay?: Window;
   /** Когда событие получено, unix-секунды. */
   at: number;
+  /** true — `sevenDay` из общего окна `seven_day`, а не из разновидности. */
+  sevenDayGeneral?: boolean;
+  /** Последний `rate_limit_info` как есть — для разбора, когда окна не распознаны. */
+  raw?: Record<string, unknown>;
 };
 
 export type CliRun = (
@@ -80,7 +84,46 @@ export const spawnRun: CliRun = (args, input, { cwd, timeoutMs, env }) =>
 function window(w: unknown): Window | undefined {
   const x = w as { utilization?: unknown; resetsAt?: unknown; status?: unknown } | undefined;
   if (typeof x?.utilization !== "number" || typeof x.resetsAt !== "number") return undefined;
-  return { utilization: x.utilization, resetsAt: x.resetsAt, status: x.status as string };
+  if (!Number.isFinite(x.utilization) || !Number.isFinite(x.resetsAt)) return undefined;
+  // Доля 0..1; если CLI отдал проценты (>1) — переводим в долю.
+  const u = x.utilization > 1 ? x.utilization / 100 : x.utilization;
+  return { utilization: u, resetsAt: x.resetsAt, status: x.status as string };
+}
+
+/**
+ * Окна из `rate_limit_info` в двух формах CLI: `unifiedWindows.{five_hour,seven_day}` (2.1.326, 17.11)
+ * и плоская `{rateLimitType, utilization, resetsAt}` (тип SDKRateLimitInfo). Недельные разновидности
+ * (`seven_day_sonnet`, `seven_day_opus` …) идут в недельное окно, только если нет общего `seven_day`.
+ */
+export function windowsOf(info: Record<string, unknown>): {
+  fiveHour?: Window;
+  sevenDay?: Window;
+  /** true — недельное окно общее (`seven_day`), а не разновидность. */
+  sevenDayGeneral: boolean;
+} {
+  const win = (info.unifiedWindows ?? {}) as Record<string, unknown>;
+  const type = typeof info.rateLimitType === "string" ? info.rateLimitType : "";
+  const flat = window(info);
+  let fiveHour = window(win.five_hour);
+  let sevenDay = window(win.seven_day);
+  if (!sevenDay && flat && type === "seven_day") sevenDay = flat;
+  const sevenDayGeneral = sevenDay !== undefined;
+  const variant = (k: string) => k.startsWith("seven_day_") && k !== "seven_day_overage_included";
+  if (!sevenDay) {
+    for (const [k, v] of Object.entries(win)) if (variant(k)) sevenDay ??= window(v);
+  }
+  if (flat && type === "five_hour") fiveHour ??= flat;
+  else if (flat && variant(type)) sevenDay ??= flat;
+  return { fiveHour, sevenDay, sevenDayGeneral };
+}
+
+const STATUS_RANK: Record<string, number> = { allowed: 0, allowed_warning: 2, rejected: 3 };
+
+/** Наихудший статус из двух: rejected > allowed_warning > прочий не-allowed > allowed. */
+export function worstStatus(a: string | undefined, b: string): string {
+  if (a === undefined) return b;
+  const r = (x: string) => STATUS_RANK[x] ?? 1;
+  return r(b) > r(a) ? b : a;
 }
 
 /** Разбор вывода `claude -p --output-format stream-json --verbose`: ответ и последнее событие лимитов. */
@@ -97,12 +140,21 @@ export function parseStream(stdout: string, alias: string, now: number): CliResu
     }
     if (ev.type === "rate_limit_event") {
       const info = (ev.rate_limit_info ?? {}) as Record<string, unknown>;
-      const win = (info.unifiedWindows ?? {}) as Record<string, unknown>;
+      const w = windowsOf(info);
+      // Событий бывает несколько (по бакетам), и не в каждом все окна: окна копятся, статус — наихудший.
+      // Общее seven_day не заменяется разновидностью (seven_day_sonnet …) из следующего события.
+      const prev = limits;
+      const keepWeek = prev?.sevenDayGeneral === true && !w.sevenDayGeneral;
       limits = {
-        status: String(info.status ?? ""),
-        fiveHour: window(win.five_hour),
-        sevenDay: window(win.seven_day),
+        status:
+          typeof info.status === "string"
+            ? worstStatus(prev?.status, info.status)
+            : (prev?.status ?? ""),
+        fiveHour: w.fiveHour ?? prev?.fiveHour,
+        sevenDay: keepWeek || !w.sevenDay ? prev?.sevenDay : w.sevenDay,
+        sevenDayGeneral: keepWeek || !w.sevenDay ? prev?.sevenDayGeneral : w.sevenDayGeneral,
         at: now,
+        raw: info,
       };
     } else if (ev.type === "result") result = ev;
   }
@@ -139,17 +191,19 @@ export function subscriptionAllows(
   if (l.status !== "allowed") return { ok: false, why: `подписка: статус ${l.status}` };
   const fh = l.fiveHour;
   const sd = l.sevenDay;
-  // У планов без окна 5 ч (Ultra, с 11.12) в событии только seven_day: тогда проверяется одна неделя.
-  if (!sd) return { ok: false, why: "в событии лимитов нет окна seven_day" };
-  const weekLeft = sd.resetsAt - now;
-  const lastDay = weekLeft <= 24 * 3600;
+  // Правило владельца 11.12: сначала подписка. Проверяем те окна, что пришли: у Ultra бывает только
+  // seven_day, а бывает событие вовсе без окон. Без окон решает статус: allowed — можно,
+  // allowed_warning и rejected отсечены выше.
+  if (!sd && !fh) return { ok: true, why: "" };
+  const weekLeft = sd ? sd.resetsAt - now : WEEK;
+  const lastDay = sd !== undefined && weekLeft <= 24 * 3600;
   const fhMax = lastDay ? o.lastDayFiveHourMax : o.fiveHourMax;
   const pct = (x: number) => `${Math.round(x * 100)} %`;
   if (fh && fh.utilization >= fhMax) {
     return { ok: false, why: `окно 5 ч занято на ${pct(fh.utilization)}, порог ${pct(fhMax)}` };
   }
   const pace = Math.min(1, Math.max(0, 1 - weekLeft / WEEK));
-  if (!lastDay && sd.utilization > pace) {
+  if (sd && !lastDay && sd.utilization > pace) {
     return {
       ok: false,
       why: `неделя занята на ${pct(sd.utilization)}, равномерный темп ${pct(pace)}`,
@@ -232,7 +286,12 @@ export function createClaudeCli(
           `${(err as Error).message}; код ${r.code}${tail ? `; stderr: ${tail.slice(0, 300)}` : ""}`,
         );
       }
-      remember(res.limits);
+      // Успешный ответ по подписке без события лимитов: сам CLI пустил вызов, считаем статус allowed,
+      // чтобы не тратить пробу на каждый этап. Свежие окна прошлого события остаются со своим `at`
+      // (устареют вовремя), устаревшие не переносятся.
+      if (res.limits) remember(res.limits);
+      else if (limits && clock() - limits.at <= opts.maxAgeMin * 60) remember(limits);
+      else remember({ status: "allowed", at: clock() });
       return res;
     } finally {
       rmSync(dir, { recursive: true, force: true });
