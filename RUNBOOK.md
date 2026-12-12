@@ -183,6 +183,7 @@ SAT_SITE_DIR=../bds-sat-kafka SAT_STATE_DIR=/tmp/sat scripts/sat.mjs collect   #
 
 | Симптом | Причина | Действие |
 |---|---|---|
+| в такте `feed_errors` > 0, в `feed_error_codes` `503` у всех лент YouTube | YouTube RSS отвечает 503 разом на все ленты (bds-offers, такт 10:45 МСК 28.11–12.12) | с v0.1.78 упавшие на 5xx/429/сети ленты повторяются через 30 и 90 с (`collect.retryDelaysMs`); лента хранит 15 последних видео, следующий такт догонит; такты не на круглых минутах |
 | `write: ответ обрезан по maxTokens` | рассуждение Claude 5 съело ответ | с v0.1.14 потолок 64k; повторяется — `llm.reasoning` в конфиге сайта (effort ниже); handbook gotchas/llm.md#claude5-reasoning |
 | `plan: ответ обрезан по maxTokens` (или `select:`) | рассуждение модели (qwen, deepseek в A/B) съело ответ | с v0.1.61 потолок 32k; повторяется — `llm.reasoning` в конфиге сайта или модель варианта |
 | `SyntaxError` разбора JSON | код с ``` внутри ответа | `parseJson` уже это учитывает; если всё равно падает — `.work/` и ответ модели |
