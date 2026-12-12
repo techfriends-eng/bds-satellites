@@ -126,6 +126,35 @@ test("сбор: retryDelaysMs [] выключает повторы", async () =>
   assert.deepEqual(feedErrorStats(res).feed_error_codes, { "503": 3 });
 });
 
+test("сбор: второй паузы нет, если после первого повтора повторять нечего", async () => {
+  const db = openState(":memory:");
+  const sleeps: number[] = [];
+  const seen = new Map<string, number>();
+  const res = await collect(
+    db,
+    cfg,
+    async (url) => {
+      const n = (seen.get(url) ?? 0) + 1;
+      seen.set(url, n);
+      if (url === "https://b/rss" && n === 1) throw new Error(`HTTP 503 ${url}`);
+      if (url === "https://bad/rss")
+        throw new Error(n === 1 ? `HTTP 502 ${url}` : `HTTP 404 ${url}`);
+      return fetchFeed(url);
+    },
+    undefined,
+    { sleep: async (ms) => void sleeps.push(ms) },
+  );
+  assert.deepEqual(sleeps, [30_000]);
+  assert.deepEqual(
+    res.map((r) => [r.sourceId, r.attempts, r.error ?? ""]),
+    [
+      ["a", 1, ""],
+      ["b", 2, ""],
+      ["bad", 2, "HTTP 404 https://bad/rss"],
+    ],
+  );
+});
+
 test("повтор и код ошибки ленты", () => {
   assert.ok(retryable("HTTP 503 https://x"));
   assert.ok(retryable("HTTP 429 https://x"));
