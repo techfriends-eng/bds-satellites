@@ -155,7 +155,7 @@ test("windowsOf: плоская форма SDKRateLimitInfo, недельные 
   assert.equal(nested.sevenDay?.utilization, 0.4);
 });
 
-test("parseStream: окна из нескольких событий копятся, статус последний", () => {
+test("parseStream: окна из нескольких событий копятся", () => {
   const ev = (info: object) => JSON.stringify({ type: "rate_limit_event", rate_limit_info: info });
   const res = JSON.stringify({
     type: "result",
@@ -317,4 +317,23 @@ test("claude-cli: ответ без события лимитов не стир�
   now += 60;
   assert.match((await cli.allowed()).why, /неделя занята на 90 %/);
   assert.equal(n, 2);
+});
+
+test("parseStream: повторное общее seven_day обновляет окно; событие без статуса статус не меняет", () => {
+  const ev = (info: object) => JSON.stringify({ type: "rate_limit_event", rate_limit_info: info });
+  const res = JSON.stringify({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    result: "ok",
+    usage: {},
+  });
+  const out = [
+    ev({ status: "allowed", rateLimitType: "seven_day", utilization: 0.1, resetsAt: NOW + H }),
+    ev({ rateLimitType: "seven_day", utilization: 0.3, resetsAt: NOW + H }),
+    res,
+  ].join("\n");
+  const l = parseStream(out, "haiku", NOW).limits;
+  assert.equal(l?.sevenDay?.utilization, 0.3);
+  assert.equal(l?.status, "allowed");
 });

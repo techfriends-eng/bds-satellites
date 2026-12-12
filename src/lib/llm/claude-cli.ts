@@ -144,9 +144,12 @@ export function parseStream(stdout: string, alias: string, now: number): CliResu
       // Событий бывает несколько (по бакетам), и не в каждом все окна: окна копятся, статус — наихудший.
       // Общее seven_day не заменяется разновидностью (seven_day_sonnet …) из следующего события.
       const prev = limits;
-      const keepWeek = prev?.sevenDay !== undefined && (prev.sevenDayGeneral || !w.sevenDayGeneral);
+      const keepWeek = prev?.sevenDayGeneral === true && !w.sevenDayGeneral;
       limits = {
-        status: worstStatus(prev?.status, String(info.status ?? "")),
+        status:
+          typeof info.status === "string"
+            ? worstStatus(prev?.status, info.status)
+            : (prev?.status ?? ""),
         fiveHour: w.fiveHour ?? prev?.fiveHour,
         sevenDay: keepWeek || !w.sevenDay ? prev?.sevenDay : w.sevenDay,
         sevenDayGeneral: keepWeek || !w.sevenDay ? prev?.sevenDayGeneral : w.sevenDayGeneral,
