@@ -45,7 +45,7 @@ import { manualPath, mediumFeedUrl } from "./research/source.ts";
 import { pick, score } from "./select/rank.ts";
 import { prefilter } from "./select/prefilter.ts";
 import { adopt } from "./sources/adopt.ts";
-import { collect } from "./sources/collect.ts";
+import { collect, feedErrorStats } from "./sources/collect.ts";
 import { checkDraft } from "./stand/check.ts";
 import { CANDIDATE_COLS, nowIso, openState, type Db } from "./store/db.ts";
 import { weekStart } from "./schedule.ts";
@@ -445,7 +445,7 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
     const { db, cfg, journal } = ctx;
     const res = await collect(db, cfg, (url, timeout) => fetchText(url, timeout, 4_000_000));
     journal.stats.feeds = res.length;
-    journal.stats.feed_errors = res.filter((r) => r.error).length;
+    Object.assign(journal.stats, feedErrorStats(res));
     journal.stats.added = res.reduce((n, r) => n + r.added, 0);
     try {
       await syncBds(db, cfg.bdsBase, async (url) => {

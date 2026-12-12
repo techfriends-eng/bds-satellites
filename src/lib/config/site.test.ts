@@ -111,3 +111,21 @@ test("курсы: url без слэша и кривой replaces — ошибк�
     /replaces a/,
   );
 });
+
+test("collect.retryDelaysMs: умолчание, [] и отказ на плохих значениях", () => {
+  assert.deepEqual(parseSiteConfig(YAML).collect.retryDelaysMs, [30_000, 90_000]);
+  assert.deepEqual(
+    parseSiteConfig(`${YAML}collect: {retryDelaysMs: []}\n`).collect.retryDelaysMs,
+    [],
+  );
+  assert.deepEqual(
+    parseSiteConfig(`${YAML}collect: {timeoutMs: 5000}\n`).collect.retryDelaysMs,
+    [30_000, 90_000],
+  );
+  for (const bad of ["5000", "[-1]", "[1.5]", "[600001]", "[1, 2, 3, 4, 5, 6]", "[x]"])
+    assert.throws(
+      () => parseSiteConfig(`${YAML}collect: {retryDelaysMs: ${bad}}\n`),
+      /retryDelaysMs/,
+      bad,
+    );
+});

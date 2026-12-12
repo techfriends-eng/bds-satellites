@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseSiteConfig } from "../config/site.ts";
 import { openState } from "../store/db.ts";
-import { collect } from "./collect.ts";
+import { collect, errorCode, feedErrorStats, retryable } from "./collect.ts";
 
 const cfg = parseSiteConfig(`
 site: {id: kafka, domain: kafka-school.ru}\nbrand: {primary: '#2F6F73', accent: '#A9CBD4', background: '#F4F8F9', text: '#232C3D'}
@@ -39,7 +39,11 @@ const fetchFeed = async (url: string) => {
 
 test("сбор: повтор не плодит, почти-дубль из другой ленты помечен, ошибка ленты не валит сбор", async () => {
   const db = openState(":memory:");
-  const first = await collect(db, cfg, fetchFeed);
+  const sleeps: number[] = [];
+  const first = await collect(db, cfg, fetchFeed, undefined, {
+    sleep: async (ms) => void sleeps.push(ms),
+  });
+  assert.deepEqual(sleeps, [], "404 не повторяется");
   assert.deepEqual(
     first.map((r) => [r.sourceId, r.total, r.added, r.dups, r.error ?? ""]),
     [
@@ -56,6 +60,110 @@ test("сбор: повтор не плодит, почти-дубль из др�
   };
   assert.equal(copy.status, "dup");
   assert.ok(copy.dup_of);
+});
+
+test("сбор: 503 и сеть повторяются одним проходом по упавшим лентам, в журнале итог", async () => {
+  const db = openState(":memory:");
+  const calls: string[] = [];
+  const sleeps: number[] = [];
+  let outage = 2; // первые два прохода источник отвечает 503
+  const flaky = async (url: string) => {
+    calls.push(url);
+    if (url === "https://bad/rss") throw new Error(`fetch ${url}: getaddrinfo EAI_AGAIN`);
+    if (url === "https://b/rss" && outage > 0) {
+      outage--;
+      throw new Error(`HTTP 503 ${url}`);
+    }
+    return fetchFeed(url);
+  };
+  const res = await collect(db, cfg, flaky, undefined, {
+    sleep: async (ms) => void sleeps.push(ms),
+  });
+  assert.deepEqual(sleeps, [30_000, 90_000]);
+  assert.deepEqual(
+    res.map((r) => [r.sourceId, r.attempts, r.error ?? ""]),
+    [
+      ["a", 1, ""],
+      ["b", 3, ""],
+      ["bad", 3, "fetch https://bad/rss: getaddrinfo EAI_AGAIN"],
+    ],
+  );
+  assert.equal(calls.filter((u) => u === "https://a/rss").length, 1);
+  const logged = db.prepare("SELECT source_id, error FROM feed_runs ORDER BY id").all() as {
+    source_id: string;
+    error: string | null;
+  }[];
+  assert.deepEqual(
+    logged.map((r) => [r.source_id, r.error !== null]),
+    [
+      ["a", false],
+      ["b", false],
+      ["bad", true],
+    ],
+  );
+  assert.deepEqual(feedErrorStats(res), {
+    feed_errors: 1,
+    feed_error_codes: { net: 1 },
+    feed_retried_ok: 1,
+  });
+});
+
+test("сбор: retryDelaysMs [] выключает повторы", async () => {
+  const db = openState(":memory:");
+  const noRetry = { ...cfg, collect: { ...cfg.collect, retryDelaysMs: [] } };
+  let n = 0;
+  const res = await collect(
+    db,
+    noRetry,
+    async (url) => {
+      n++;
+      throw new Error(`HTTP 503 ${url}`);
+    },
+    undefined,
+    { sleep: async () => assert.fail("пауза без повторов") },
+  );
+  assert.equal(n, 3);
+  assert.deepEqual(feedErrorStats(res).feed_error_codes, { "503": 3 });
+});
+
+test("сбор: второй паузы нет, если после первого повтора повторять нечего", async () => {
+  const db = openState(":memory:");
+  const sleeps: number[] = [];
+  const seen = new Map<string, number>();
+  const res = await collect(
+    db,
+    cfg,
+    async (url) => {
+      const n = (seen.get(url) ?? 0) + 1;
+      seen.set(url, n);
+      if (url === "https://b/rss" && n === 1) throw new Error(`HTTP 503 ${url}`);
+      if (url === "https://bad/rss")
+        throw new Error(n === 1 ? `HTTP 502 ${url}` : `HTTP 404 ${url}`);
+      return fetchFeed(url);
+    },
+    undefined,
+    { sleep: async (ms) => void sleeps.push(ms) },
+  );
+  assert.deepEqual(sleeps, [30_000]);
+  assert.deepEqual(
+    res.map((r) => [r.sourceId, r.attempts, r.error ?? ""]),
+    [
+      ["a", 1, ""],
+      ["b", 2, ""],
+      ["bad", 2, "HTTP 404 https://bad/rss"],
+    ],
+  );
+});
+
+test("повтор и код ошибки ленты", () => {
+  assert.ok(retryable("HTTP 503 https://x"));
+  assert.ok(retryable("HTTP 429 https://x"));
+  assert.ok(retryable("fetch https://x: The operation was aborted due to timeout"));
+  assert.ok(!retryable("HTTP 404 https://x"));
+  assert.ok(!retryable("Unexpected close tag"));
+  assert.equal(errorCode("HTTP 503 https://x"), "503");
+  assert.equal(errorCode("fetch https://x: reset"), "net");
+  assert.equal(errorCode("Unexpected close tag"), "parse");
 });
 
 test("состояние: миграции идемпотентны", () => {
