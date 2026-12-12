@@ -65,6 +65,14 @@ if [ ! -e "/etc/$U.env" ]; then
   echo "заполни секреты в /etc/$U.env"
 fi
 sudo install -m 644 "$DEP/$U.service" "$DEP/$U.timer" /etc/systemd/system/
+# С 0.1.78 ошибка этапа (LLM, стенд, WP) даёт код 1, юнит уходит в failed, OnFailure шлёт alert@. Такты
+# идут раз в 8 ч, штатный повтор alert.sh — 6 ч: сайт со стойкой ошибкой давал бы 3 тревоги в сутки.
+# Правило владельца «без шума» — не больше одной в сутки на юнит. /etc/monitoring.env (EnvironmentFile
+# alert@) ALERT_REPEAT_HOURS не задаёт; задаст — победит он.
+AD="/etc/systemd/system/alert@$U.service.service.d"
+sudo install -d -m 755 "$AD"
+printf '%s\n' "# bds-satellites install-site.sh: тревога о такте $U не чаще раза в сутки" \
+  '[Service]' 'Environment=ALERT_REPEAT_HOURS=24' | sudo install -m 644 /dev/stdin "$AD/repeat.conf"
 
 IDLE=/usr/local/sbin/progon-idle
 if [ -f "$IDLE" ] && ! grep -q '/run/bds-sat-' "$IDLE"; then

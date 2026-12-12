@@ -10,6 +10,7 @@ import {
   forgetDeletedPost,
   dropExhausted,
   draftRoom,
+  exitCode,
   queueLength,
   imageModels,
   RUN_STEPS,
@@ -63,6 +64,40 @@ test("другая ошибка останавливает прогон", async 
   const { done, error } = await play("gates", new Error("сбой"));
   assert.equal(done.at(-1), "gates");
   assert.equal(error, "сбой");
+});
+
+test("код выхода: ошибка этапа и незаписанный журнал — 1, чистый такт и потолок — 0", async () => {
+  const clean = { fatal: false, stageErrors: 0, journaled: true };
+  assert.equal(exitCode(clean), 0);
+  // такт kafka 11.12 23:00 UTC: «visuals 755: схема 1: на хосте стенда 0.1.74, в запросе 0.1.76»
+  assert.equal(exitCode({ ...clean, stageErrors: 1 }), 1);
+  // первые такты spark/python на auto08: журнал отвергнут pg_hba
+  assert.equal(exitCode({ ...clean, journaled: false }), 1);
+  assert.equal(exitCode({ ...clean, fatal: true }), 1);
+
+  // потолок бюджета не сбой: runSteps не ставит process.exitCode
+  const log = console.error;
+  console.error = () => {};
+  const ceiling = await runSteps(
+    RUN_STEPS,
+    async (s) => {
+      if (s === "gates") throw new BudgetExceeded("потолок");
+    },
+    "run",
+  );
+  const ceilingFatal = ceiling !== null && process.exitCode === 1;
+  const broken = await runSteps(
+    RUN_STEPS,
+    async (s) => {
+      if (s === "gates") throw new Error("сбой");
+    },
+    "run",
+  );
+  const brokenFatal = broken !== null && process.exitCode === 1;
+  console.error = log;
+  process.exitCode = 0;
+  assert.equal(exitCode({ ...clean, fatal: ceilingFatal }), 0);
+  assert.equal(exitCode({ ...clean, fatal: brokenFatal }), 1);
 });
 
 test("превью: откат — вторая модель пары, без повтора основной", () => {
