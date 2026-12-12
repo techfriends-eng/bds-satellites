@@ -101,8 +101,13 @@ export function createJournal(db: Db, cfg: SiteConfig, command: string) {
   return {
     stats,
     touch: (id: number) => touched.add(id),
-    async close(query: Query | null, costUsd: number, error: string | null = null): Promise<void> {
-      if (!query) return;
+    /** false — журнал настроен, но строка не записана (сеть, pg_hba): прогон должен выйти с кодом 1. */
+    async close(
+      query: Query | null,
+      costUsd: number,
+      error: string | null = null,
+    ): Promise<boolean> {
+      if (!query) return true;
       try {
         const ids = [...touched].sort((a, b) => a - b);
         for (const id of ids) await query(UPSERT, articleRow(db, cfg, id));
@@ -117,8 +122,10 @@ export function createJournal(db: Db, cfg: SiteConfig, command: string) {
             error,
           ],
         );
+        return true;
       } catch (err) {
         console.error(`журнал: не записан, ${(err as Error).message.split("\n")[0]}`);
+        return false;
       }
     },
   };

@@ -6,7 +6,8 @@
 #   - пауза: файл $SAT_STATE_DIR/PAUSE;
 #   - память: чужие контейнеры с лимитами больше 6 ГБ — ждём час, до 3 раз, затем пропуск с записью в журнал;
 #   - lock $RUNTIME_DIRECTORY/run.lock: сторож простоя progon считает сервер занятым, пока lock держит живой процесс.
-# Ненулевой код — только когда упал сам прогон (тревогу шлёт сторож auto08 sat_last, RUNBOOK §7); ошибки статей — в журнале хаба.
+# Код 1 (с 0.1.78) — упал прогон, ошибка этапа по статье (LLM, стенд, WP) или журнал не записан: юнит failed,
+# OnFailure шлёт alert@ (не чаще раза в сутки, RUNBOOK §7). PAUSE и занятый lock — 0.
 set -euo pipefail
 PKG="$(cd "$(dirname "$0")/.." && pwd)"
 sat() { node --no-warnings=ExperimentalWarning "$PKG/dist/cli.js" "$@"; }

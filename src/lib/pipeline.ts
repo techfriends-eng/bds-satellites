@@ -1077,12 +1077,25 @@ export async function main(argv: string[]): Promise<number> {
   await llm.flush();
   journal.stats.cost_usd = Math.round(llm.spent() * 1000) / 1000;
   const errs = journal.stats.errors as string[] | undefined;
-  await journal.close(
+  const journaled = await journal.close(
     await pgQuery(optionalSecret("SAT_DB_URL")),
     llm.spent(),
     error ?? (errs?.join("; ").slice(0, 500) || null),
   );
   console.log(JSON.stringify(journal.stats));
-  // Ошибка отдельной статьи — в журнале и хабе; ненулевой код — только когда упал сам прогон (M4).
-  return error && process.exitCode ? 1 : 0;
+  return exitCode({
+    fatal: error !== null && process.exitCode === 1,
+    stageErrors: errs?.length ?? 0,
+    journaled,
+  });
+}
+
+/**
+ * Код выхода прогона. 1 — упал сам прогон, ошибка этапа по статье (LLM, стенд, WP, схема) или журнал
+ * не записан: юнит уходит в failed, OnFailure шлёт alert@ (повтор не чаще ALERT_REPEAT_HOURS).
+ * До 0.1.78 ошибка этапа давала 0: такт kafka 11.12 23:00 UTC с ошибкой стенда и такты spark/python
+ * без журнала выглядели в systemd как успешные. Потолок бюджета — не сбой (0).
+ */
+export function exitCode(r: { fatal: boolean; stageErrors: number; journaled: boolean }): 0 | 1 {
+  return r.fatal || r.stageErrors > 0 || !r.journaled ? 1 : 0;
 }
