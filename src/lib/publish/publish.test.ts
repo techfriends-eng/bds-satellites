@@ -140,18 +140,31 @@ test("публикация: картинки в медиатеку, превью
   void dir;
 });
 
-test("журнал: статьи и прогон одной серией запросов, сбой базы не роняет прогон", async () => {
+test("журнал: статьи и прогон одной серией запросов, сбой базы не роняет прогон, но виден", async () => {
   const { db } = setup();
   const j = createJournal(db, cfg, "run");
   j.touch(5);
   j.stats.picked = [5];
   const sqls: string[] = [];
-  await j.close(async (sql) => void sqls.push(sql.trim().split(/\s+/).slice(0, 3).join(" ")), 0.5);
+  const ok = await j.close(
+    async (sql) => void sqls.push(sql.trim().split(/\s+/).slice(0, 3).join(" ")),
+    0.5,
+  );
+  assert.equal(ok, true);
   assert.deepEqual(sqls, ["INSERT INTO sat.articles", "INSERT INTO sat.runs"]);
   assert.deepEqual(j.stats.ledger, [{ id: 5, revisions: 0, reason: null }]);
-  await j.close(async () => {
-    throw new Error("ECONNREFUSED");
+  const log = console.error;
+  const said: string[] = [];
+  console.error = (m: string) => void said.push(m);
+  const failed = await j.close(async () => {
+    throw new Error("no pg_hba.conf entry for host");
   }, 0);
+  console.error = log;
+  // 11.12: первые такты spark и python на auto08 не записали журнал и вышли с кодом 0
+  assert.equal(failed, false);
+  assert.match(said[0], /журнал: не записан/);
+  // журнал не настроен (нет SAT_DB_URL) — не сбой
+  assert.equal(await j.close(null, 0), true);
 });
 
 const SEO_META =

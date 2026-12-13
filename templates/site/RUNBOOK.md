@@ -32,6 +32,7 @@ flowchart LR
 | `/var/lib/bds-sat-__SITE__/` | состояние: `state.db`, `drafts/<slug>/`, `runs/`, `PAUSE` |
 | `/var/lib/bds-sat-__SITE__/.ssh/` | read-only deploy keys: репо сайта, bds-satellites |
 | `/etc/systemd/system/bds-sat-__SITE__.{service,timer}` | из `deploy/` |
+| `/etc/systemd/system/alert@bds-sat-__SITE__.service.service.d/repeat.conf` | тревога OnFailure не чаще раза в сутки (`install-site.sh`) |
 
 ## 4. Секреты
 
