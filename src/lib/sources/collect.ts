@@ -11,6 +11,8 @@ export type FeedResult = {
   added: number;
   dups: number;
   error?: string;
+  /** Сколько раз ленту запрашивали в этом сборе (1 — без повторов). */
+  attempts?: number;
 };
 export type FetchFeed = (url: string, timeoutMs: number) => Promise<string>;
 
@@ -63,34 +65,89 @@ export function storeItems(db: Db, cfg: SiteConfig, src: Source, items: FeedItem
   return res;
 }
 
+/**
+ * Повторять ли ленту: 5xx, 429 и сетевые сбои (таймаут, DNS, обрыв) обычно проходят сами.
+ * 4xx и битый XML повтором не лечатся.
+ */
+export function retryable(error: string): boolean {
+  return /^HTTP (5\d\d|429)\b/.test(error) || /^fetch /.test(error);
+}
+
+/** Код ошибки ленты для сводки такта: «503», «429», «net», «parse». */
+export function errorCode(error: string): string {
+  const http = /^HTTP (\d{3})\b/.exec(error);
+  if (http) return http[1];
+  return /^fetch /.test(error) ? "net" : "parse";
+}
+
+export type CollectOptions = {
+  /** Пауза перед повтором; в тестах подменяется. */
+  sleep?: (ms: number) => Promise<void>;
+};
+
+const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
 export async function collect(
   db: Db,
   cfg: SiteConfig,
   fetchFeed: FetchFeed,
   only?: Set<string>,
+  opts: CollectOptions = {},
 ): Promise<FeedResult[]> {
-  const results: FeedResult[] = [];
+  const sleep = opts.sleep ?? realSleep;
   const log = db.prepare(
     "INSERT INTO feed_runs (at, source_id, total, new, dups, error) VALUES (?, ?, ?, ?, ?, ?)",
   );
-  for (const src of cfg.sources) {
-    if (only && !only.has(src.id)) continue;
-    let res: FeedResult;
+  const fetchOne = async (src: Source, attempts: number): Promise<FeedResult> => {
     try {
-      res = storeItems(db, cfg, src, parseFeed(await fetchFeed(src.url, cfg.collect.timeoutMs)));
+      const items = parseFeed(await fetchFeed(src.url, cfg.collect.timeoutMs));
+      return { ...storeItems(db, cfg, src, items), attempts };
     } catch (err) {
-      res = {
+      return {
         sourceId: src.id,
         total: 0,
         added: 0,
         dups: 0,
+        attempts,
         error: String((err as Error).message)
           .split("\n")[0]
           .slice(0, 300),
       };
     }
-    log.run(nowIso(), res.sourceId, res.total, res.added, res.dups, res.error ?? null);
-    results.push(res);
+  };
+  const sources = cfg.sources.filter((src) => !only || only.has(src.id));
+  const results = new Map<string, FeedResult>();
+  for (const src of sources) results.set(src.id, await fetchOne(src, 1));
+  // Повторы проходом по упавшим лентам: сбой у источника обычно общий для всех его лент,
+  // поэтому одна пауза на всех, а не на каждую ленту.
+  for (const [i, delay] of cfg.collect.retryDelaysMs.entries()) {
+    const failed = sources.filter((src) => {
+      const e = results.get(src.id)?.error;
+      return e !== undefined && retryable(e);
+    });
+    if (!failed.length) break;
+    await sleep(delay);
+    for (const src of failed) results.set(src.id, await fetchOne(src, i + 2));
   }
-  return results;
+  const out = sources.map((src) => results.get(src.id) as FeedResult);
+  for (const res of out) {
+    log.run(nowIso(), res.sourceId, res.total, res.added, res.dups, res.error ?? null);
+  }
+  return out;
+}
+
+/** Сводка ошибок для sat.runs: коды и число лент, которые прошли только с повтора. */
+export function feedErrorStats(res: FeedResult[]): {
+  feed_errors: number;
+  feed_error_codes: Record<string, number>;
+  feed_retried_ok: number;
+} {
+  const codes: Record<string, number> = {};
+  for (const r of res)
+    if (r.error) codes[errorCode(r.error)] = (codes[errorCode(r.error)] ?? 0) + 1;
+  return {
+    feed_errors: res.filter((r) => r.error).length,
+    feed_error_codes: codes,
+    feed_retried_ok: res.filter((r) => !r.error && (r.attempts ?? 1) > 1).length,
+  };
 }

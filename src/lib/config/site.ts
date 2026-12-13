@@ -45,7 +45,13 @@ export type SiteConfig = {
   docs: DocSource[];
   /** Индекс bds-docs-index (ADR 0002): продукты и версии стенда; null — не используется. */
   docsIndex: DocsIndex | null;
-  collect: { timeoutMs: number; simhashMaxDistance: number; simhashMinWords: number };
+  collect: {
+    timeoutMs: number;
+    simhashMaxDistance: number;
+    simhashMinWords: number;
+    /** Паузы перед повторами упавших лент (5xx, 429, сеть); [] — без повторов. */
+    retryDelaysMs: number[];
+  };
   select: {
     maxAgeDays: number;
     keywords: string[];
@@ -129,6 +135,23 @@ type Raw = Record<string, unknown> & {
 
 function section<T>(raw: Raw, key: string, defaults: T): T {
   return { ...defaults, ...((raw[key] as Partial<T> | undefined) ?? {}) };
+}
+
+function parseCollect(raw: Raw): SiteConfig["collect"] {
+  const c = section(raw, "collect", {
+    timeoutMs: 20_000,
+    simhashMaxDistance: 6,
+    simhashMinWords: 20,
+    retryDelaysMs: [30_000, 90_000],
+  });
+  const d = c.retryDelaysMs as unknown;
+  if (
+    !Array.isArray(d) ||
+    d.length > 5 ||
+    !d.every((x) => Number.isInteger(x) && x >= 0 && x <= 600_000)
+  )
+    throw new Error("collect.retryDelaysMs: до 5 целых пауз 0–600000 мс");
+  return c;
 }
 
 /** `~` в путях конфига раскрывается в дом пользователя сайта, который запускает конвейер. */
@@ -306,11 +329,7 @@ export function parseSiteConfig(text: string): SiteConfig {
     sources,
     docs: parseDocs(raw),
     docsIndex: parseDocsIndex(raw),
-    collect: section(raw, "collect", {
-      timeoutMs: 20_000,
-      simhashMaxDistance: 6,
-      simhashMinWords: 20,
-    }),
+    collect: parseCollect(raw),
     select,
     llm: parseLlm(raw),
     stand: section(raw, "stand", {

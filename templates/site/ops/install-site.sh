@@ -65,7 +65,7 @@ if [ ! -e "/etc/$U.env" ]; then
   echo "заполни секреты в /etc/$U.env"
 fi
 sudo install -m 644 "$DEP/$U.service" "$DEP/$U.timer" /etc/systemd/system/
-# С 0.1.78 ошибка этапа (LLM, стенд, WP) даёт код 1, юнит уходит в failed, OnFailure шлёт alert@. Такты
+# С 0.1.79 ошибка этапа (LLM, стенд, WP) даёт код 1, юнит уходит в failed, OnFailure шлёт alert@. Такты
 # идут раз в 8 ч, штатный повтор alert.sh — 6 ч: сайт со стойкой ошибкой давал бы 3 тревоги в сутки.
 # Правило владельца «без шума» — не больше одной в сутки на юнит. /etc/monitoring.env (EnvironmentFile
 # alert@) ALERT_REPEAT_HOURS не задаёт; задаст — победит он.

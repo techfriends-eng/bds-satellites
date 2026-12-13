@@ -45,7 +45,7 @@ import { manualPath, mediumFeedUrl } from "./research/source.ts";
 import { pick, score } from "./select/rank.ts";
 import { prefilter } from "./select/prefilter.ts";
 import { adopt } from "./sources/adopt.ts";
-import { collect } from "./sources/collect.ts";
+import { collect, feedErrorStats } from "./sources/collect.ts";
 import { checkDraft } from "./stand/check.ts";
 import { CANDIDATE_COLS, nowIso, openState, type Db } from "./store/db.ts";
 import { weekStart } from "./schedule.ts";
@@ -445,7 +445,7 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
     const { db, cfg, journal } = ctx;
     const res = await collect(db, cfg, (url, timeout) => fetchText(url, timeout, 4_000_000));
     journal.stats.feeds = res.length;
-    journal.stats.feed_errors = res.filter((r) => r.error).length;
+    Object.assign(journal.stats, feedErrorStats(res));
     journal.stats.added = res.reduce((n, r) => n + r.added, 0);
     try {
       await syncBds(db, cfg.bdsBase, async (url) => {
@@ -1093,7 +1093,7 @@ export async function main(argv: string[]): Promise<number> {
 /**
  * Код выхода прогона. 1 — упал сам прогон, ошибка этапа по статье (LLM, стенд, WP, схема) или журнал
  * не записан: юнит уходит в failed, OnFailure шлёт alert@ (повтор не чаще ALERT_REPEAT_HOURS).
- * До 0.1.78 ошибка этапа давала 0: такт kafka 11.12 23:00 UTC с ошибкой стенда и такты spark/python
+ * До 0.1.79 ошибка этапа давала 0: такт kafka 11.12 23:00 UTC с ошибкой стенда и такты spark/python
  * без журнала выглядели в systemd как успешные. Потолок бюджета — не сбой (0).
  */
 export function exitCode(r: { fatal: boolean; stageErrors: number; journaled: boolean }): 0 | 1 {

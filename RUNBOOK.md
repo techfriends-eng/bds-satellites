@@ -118,11 +118,11 @@ selfcheck, smoke). Откат — прежний тег в `package.json` сай
 
 ## 7. Мониторинг и алерты
 
-- Юнит сайта с `OnFailure=alert@%n.service`. С v0.1.78 код 1 — упал сам прогон, ошибка этапа по статье
+- Юнит сайта с `OnFailure=alert@%n.service`. С v0.1.79 код 1 — упал сам прогон, ошибка этапа по статье
   (LLM, стенд, WP, схема; то же, что в `sat.runs.error`) или журнал `sat.runs` не записан (сеть, `pg_hba`).
   Код 0 — чистый такт, потолок бюджета, `PAUSE`, занятый lock. Тревога alert@ по юниту сайта — не чаще раза в
   сутки (`ALERT_REPEAT_HOURS=24` в drop-in, ставит `install-site.sh`; без него штатные 6 ч дают до 3 тревог
-  в сутки при тактах раз в 8 ч). До v0.1.78 такт с ошибкой этапа выходил с 0 (kafka 11.12 23:00 UTC).
+  в сутки при тактах раз в 8 ч). До v0.1.79 такт с ошибкой этапа выходил с 0 (kafka 11.12 23:00 UTC).
 - `ops/checks.d/bds-satellites.sh` на auto08: `sat_run:<site>` (нет прогона без ошибки 26/50 ч),
   `sat_last:<site>` (последний прогон с ошибкой), `sat_stuck` (черновики без прохода проверок > 14 суток), `sat_db`.
 - Баланс OpenRouter — общий сторож toolkit `openrouter_credits` на auto08 (≥ toolkit 0.16.0): warn меньше $5,
@@ -187,6 +187,7 @@ SAT_SITE_DIR=../bds-sat-kafka SAT_STATE_DIR=/tmp/sat scripts/sat.mjs collect   #
 
 | Симптом | Причина | Действие |
 |---|---|---|
+| в такте `feed_errors` > 0, в `feed_error_codes` `503` у всех лент YouTube | YouTube RSS отвечает 503 разом на все ленты (bds-offers, такт 10:45 МСК 28.11–12.12) | с v0.1.78 упавшие на 5xx/429/сети ленты повторяются через 30 и 90 с (`collect.retryDelaysMs`); лента хранит 15 последних видео, следующий такт догонит; такты не на круглых минутах |
 | `write: ответ обрезан по maxTokens` | рассуждение Claude 5 съело ответ | с v0.1.14 потолок 64k; повторяется — `llm.reasoning` в конфиге сайта (effort ниже); handbook gotchas/llm.md#claude5-reasoning |
 | `plan: ответ обрезан по maxTokens` (или `select:`) | рассуждение модели (qwen, deepseek в A/B) съело ответ | с v0.1.61 потолок 32k; повторяется — `llm.reasoning` в конфиге сайта или модель варианта |
 | `SyntaxError` разбора JSON | код с ``` внутри ответа | `parseJson` уже это учитывает; если всё равно падает — `.work/` и ответ модели |
