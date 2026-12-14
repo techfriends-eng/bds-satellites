@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### Добавлено
+
+- `ops/deploy-stand.sh`: деплой стороны стенда на progon (ADR 0007) без секретов, deploy key и git. package.json и
+  package-lock.json приходят tar-ом в stdin из клона сайта на auto08, дальше `npm ci` и образ визуализации.
+  `deploy-site.sh` на progon требовал `/etc/bds-sat-<site>.env` и selfcheck с секретами, поэтому их нельзя было
+  убрать со стенда после переезда spark и python на auto08 (12.12). RUNBOOK §6.
+
 ## [0.1.79] — 2026-12-13
 
 ### Исправлено

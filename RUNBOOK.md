@@ -116,6 +116,23 @@ supan8n недоступен — план и статья идут без фра
 деплоится по RUNBOOK сайта §6 (`ops/deploy-site.sh`: ff-only, npm install со сборкой, образ визуализации,
 selfcheck, smoke). Откат — прежний тег в `package.json` сайта.
 
+Сторона стенда на progon (ADR 0007) деплоится отдельно, `ops/deploy-stand.sh`: без git, deploy key и
+`/etc/bds-sat-<site>.env`. package.json и package-lock.json берутся из клона сайта на auto08, потом `npm ci` и
+образ визуализации. Версия пакета на стенде должна совпасть с auto08, иначе `sat-remote` откажет «нужен деплой».
+С wsa100, после деплоя сайта на auto08, progon включён:
+
+```bash
+S=kafka   # spark, python
+ssh auto08 "sudo tar -C /opt/bds-sat-$S -cf - package.json package-lock.json" \
+  | ssh progon "sudo -u bds-sat-$S -H bash -c 'cd /opt/bds-sat-$S && node_modules/bds-satellites/ops/deploy-stand.sh'"
+```
+
+Первый раз, пока на стенде пакет без этого скрипта: от пользователя сайта (`sudo -u bds-sat-<site> -H`, не от root,
+иначе следующий деплой упадёт на `cp` в чужие файлы) положить два файла в `/opt/bds-sat-<site>`, затем `npm ci` и
+`node_modules/bds-satellites/ops/build-visuals.sh`. После перехода на progon удаляются `/etc/bds-sat-<site>.env`,
+deploy key `~/.ssh/github-bds-sat-<site>*` (не `authorized_keys`, он нужен `sat-remote`) и `.git`. До этого убрать
+юниты `bds-sat-<site>.service/.timer` с progon: `EnvironmentFile=` без `-`, без env юнит падает.
+
 ## 7. Мониторинг и алерты
 
 - Юнит сайта с `OnFailure=alert@%n.service`. С v0.1.79 код 1 — упал сам прогон, ошибка этапа по статье
