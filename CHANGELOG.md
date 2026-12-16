@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.1.80] — 2026-12-16
+
 ### Добавлено
 
 - Кэш промпта в review и revise для моделей Anthropic через OpenRouter. В блоке «## user» шаблонов стоит
