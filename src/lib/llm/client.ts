@@ -31,39 +31,50 @@ export const OPENROUTER_THROW_ON = [401, 402, 403] as const;
 export type Stage = keyof SiteConfig["llm"]["models"];
 
 /**
- * Граница кэша промпта в блоке «## user» шаблона (отдельной строкой). Всё до неё у темы не меняется от
- * вызова к вызову (лист фактов, исходник, документация), всё после — меняется (замечания, статья).
- * У моделей Anthropic через OpenRouter кэш включается только явной меткой `cache_control` в запросе:
- * в настройках OpenRouter его нет. Запись в кэш стоит 1.25 цены входа, чтение — 0.1, живёт 5 минут
- * и продлевается чтением. Экономит повторные вызовы темы (review → revise → review), первый вызов
- * дорожает на четверть цены стабильной части.
+ * Граница кэша промпта в блоке «## user» шаблона (отдельной строкой), их может быть несколько. Каждая
+ * закрывает часть, стабильную шире следующей: сначала общее для сайта (вместе с system оно одинаково у
+ * всех тем), затем стабильное у темы (лист фактов, исходник, документация), после последней границы —
+ * изменяемое (замечания, статья). У моделей Anthropic через OpenRouter кэш включается только явной
+ * меткой `cache_control` в запросе: в настройках OpenRouter его нет. Запись в кэш стоит 1.25 цены
+ * входа, чтение — 0.1, живёт 5 минут и продлевается чтением. Первая граница экономит на разных темах
+ * одного такта (читается system и общая часть), вторая — на повторных вызовах темы (review → revise →
+ * review). Чтобы первая работала, в system не должно быть полей темы.
  */
 export const CACHE_BREAK = "<!-- cache-break -->";
 
-/** Текст без границы кэша: для подписки и моделей без `cache_control`. */
+/** У Anthropic не больше четырёх меток кэша на запрос. */
+const MAX_CACHE_MARKS = 4;
+
+/** Текст без границ кэша: для подписки и моделей без `cache_control`. */
 export function dropCacheBreak(user: string): string {
-  return user.replace(new RegExp(`\\n*${CACHE_BREAK}\\n*`), "\n\n");
+  return user.replace(new RegExp(`\\n*${CACHE_BREAK}\\n*`, "g"), "\n\n");
 }
 
 /** Модели, которым OpenRouter передаёт `cache_control` (остальные кэшируют сами или не умеют). */
 const cacheable = (model: string) => model.startsWith("anthropic/");
 
 /**
- * Сообщение пользователя для OpenRouter: с границей и моделью Anthropic — две текстовые части, первая
- * с `cache_control` (в кэш идёт префикс запроса: system и стабильная часть). Иначе — текст без границы.
+ * Сообщение пользователя для OpenRouter: с границами и моделью Anthropic — текстовые части, все, кроме
+ * последней, с `cache_control` (в кэш идёт префикс запроса: system и части до метки). Иначе — текст
+ * без границ.
  */
 export function withPromptCache(
   model: string,
   user: string | ChatContentPart[],
 ): string | ChatContentPart[] {
   if (typeof user !== "string") return user;
-  const at = user.indexOf(CACHE_BREAK);
-  if (at < 0) return user;
-  const head = user.slice(0, at).trimEnd();
-  const tail = user.slice(at + CACHE_BREAK.length).trimStart();
-  if (!cacheable(model) || !head || !tail) return dropCacheBreak(user);
-  const cached = { type: "text", text: head, cache_control: { type: "ephemeral" } } as const;
-  return [cached, { type: "text", text: tail }];
+  if (!user.includes(CACHE_BREAK)) return user;
+  const parts = user
+    .split(CACHE_BREAK)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (!cacheable(model) || parts.length < 2 || parts.length - 1 > MAX_CACHE_MARKS)
+    return dropCacheBreak(user);
+  return parts.map((text, i) =>
+    i < parts.length - 1
+      ? ({ type: "text", text, cache_control: { type: "ephemeral" } } as const)
+      : ({ type: "text", text } as const),
+  );
 }
 
 export type ModelSpec =

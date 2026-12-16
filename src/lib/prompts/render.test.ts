@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parseSiteConfig } from "../config/site.ts";
+import { CACHE_BREAK } from "../llm/client.ts";
 import { render } from "./render.ts";
 
 const cfg = parseSiteConfig(
@@ -33,4 +34,35 @@ test("промпт плана: адреса документации из кон
     ),
   );
   assert.ok(render(root, "plan", cfg, fields).system.includes("(не заданы)"));
+});
+
+test("review и revise: system и начало user одинаковы у разных тем сайта (общий кэш промпта)", () => {
+  const root = join(import.meta.dirname, "..", "..", "..", "prompts");
+  const site = { style_guide: "SG", content_rules: "CR", sat_delta: "SD", sat_top: "TOP" };
+  const topic = (n: string, use: string) => ({
+    ...site,
+    docs: `docs-${n}`,
+    facts: `facts-${n}`,
+    draft: `draft-${n}`,
+    lint: `lint-${n}`,
+    issues: `issues-${n}`,
+    source: `source-${n}`,
+    source_url: `https://example.com/${n}`,
+    source_use: use,
+    article: `article-${n}`,
+    meta_md: `meta-${n}`,
+  });
+  for (const name of ["review", "revise"]) {
+    const a = render(root, name, cfg, topic("a", "facts"));
+    const b = render(root, name, cfg, topic("b", "idea"));
+    assert.equal(a.system, b.system, `${name}: в system попало поле темы`);
+    assert.doesNotMatch(a.system, /\{\w+\}/, `${name}: в system осталось незаполненное поле`);
+    const [headA, topicA, tailA] = a.user.split(CACHE_BREAK);
+    const [headB] = b.user.split(CACHE_BREAK);
+    assert.equal(a.user.split(CACHE_BREAK).length, 3, `${name}: нужны две границы кэша`);
+    assert.ok(headA.trim() && headA === headB, `${name}: общая часть user зависит от темы`);
+    assert.ok(topicA.includes("facts-a") && topicA.includes("docs-a"));
+    assert.ok(tailA.includes(name === "review" ? "draft-a" : "article-a"));
+  }
+  assert.ok(render(root, "revise", cfg, topic("b", "idea")).user.includes("Режим исходника: idea"));
 });
