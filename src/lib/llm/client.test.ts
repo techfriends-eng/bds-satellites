@@ -460,6 +460,27 @@ test("кэш промпта: Anthropic получает две части с cac
   );
 });
 
+test("кэш промпта: две границы — общая часть сайта и часть темы с метками, хвост без", () => {
+  const user = `общее сайта\n\n${CACHE_BREAK}\n\nфакты темы\n\n${CACHE_BREAK}\n\nстатья`;
+  assert.deepEqual(withPromptCache("anthropic/claude-sonnet-5.5", user), [
+    { type: "text", text: "общее сайта", cache_control: { type: "ephemeral" } },
+    { type: "text", text: "факты темы", cache_control: { type: "ephemeral" } },
+    { type: "text", text: "статья" },
+  ]);
+  assert.equal(dropCacheBreak(user), "общее сайта\n\nфакты темы\n\nстатья");
+  // Пустая часть между границами не уходит пустым блоком.
+  assert.deepEqual(
+    withPromptCache("anthropic/claude-sonnet-5.5", `а\n${CACHE_BREAK}\n${CACHE_BREAK}\nб`),
+    [
+      { type: "text", text: "а", cache_control: { type: "ephemeral" } },
+      { type: "text", text: "б" },
+    ],
+  );
+  // Больше четырёх меток Anthropic не примет: уходит текст без границ.
+  const many = ["1", "2", "3", "4", "5", "6"].join(`\n${CACHE_BREAK}\n`);
+  assert.equal(withPromptCache("anthropic/claude-sonnet-5.5", many), dropCacheBreak(many));
+});
+
 test("кэш промпта: граница доходит до OpenRouter частями, а до подписки — без неё", async () => {
   const both = parseSiteConfig(`
 site: {id: kafka, domain: kafka-school.ru}\nbrand: {primary: '#2F6F73', accent: '#A9CBD4', background: '#F4F8F9', text: '#232C3D'}
