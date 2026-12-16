@@ -10,7 +10,16 @@ import {
 import { parseSiteConfig } from "../config/site.ts";
 import { openState } from "../store/db.ts";
 import type { ClaudeCli } from "./claude-cli.ts";
-import { BudgetExceeded, createLlm, parseJson, Truncated, weekSpent } from "./client.ts";
+import {
+  BudgetExceeded,
+  CACHE_BREAK,
+  createLlm,
+  dropCacheBreak,
+  parseJson,
+  Truncated,
+  weekSpent,
+  withPromptCache,
+} from "./client.ts";
 
 const cfg = parseSiteConfig(`
 site: {id: kafka, domain: kafka-school.ru}\nbrand: {primary: '#2F6F73', accent: '#A9CBD4', background: '#F4F8F9', text: '#232C3D'}
@@ -431,4 +440,55 @@ llm:
     () => parseSiteConfig(head + "  ab: {stages: [review], variants: {a: [x], b: [y]}}\n"),
     /llm.ab.stages: review/,
   );
+});
+
+test("кэш промпта: Anthropic получает две части с cache_control, остальные — текст без границы", () => {
+  const user = `факты\n\nдокументация\n\n${CACHE_BREAK}\n\nЧерновик:\nтекст`;
+  assert.deepEqual(withPromptCache("anthropic/claude-sonnet-5.5", user), [
+    { type: "text", text: "факты\n\nдокументация", cache_control: { type: "ephemeral" } },
+    { type: "text", text: "Черновик:\nтекст" },
+  ]);
+  assert.equal(
+    withPromptCache("deepseek/deepseek-v4.1-flash", user),
+    "факты\n\nдокументация\n\nЧерновик:\nтекст",
+  );
+  assert.equal(dropCacheBreak(user), "факты\n\nдокументация\n\nЧерновик:\nтекст");
+  assert.equal(withPromptCache("anthropic/claude-sonnet-5.5", "без границы"), "без границы");
+  assert.equal(
+    withPromptCache("anthropic/claude-sonnet-5.5", `${CACHE_BREAK}\nхвост`),
+    "\n\nхвост",
+  );
+});
+
+test("кэш промпта: граница доходит до OpenRouter частями, а до подписки — без неё", async () => {
+  const both = parseSiteConfig(`
+site: {id: kafka, domain: kafka-school.ru}\nbrand: {primary: '#2F6F73', accent: '#A9CBD4', background: '#F4F8F9', text: '#232C3D'}
+select: {keywords: [kafka]}
+llm:
+  models: {review: [anthropic/claude-sonnet-5.5], revise: [claude-cli:sonnet]}
+  maxCostPerRunUsd: 1
+`);
+  const { chat, seen } = fakeChat([{}]);
+  const asked: string[] = [];
+  const cli = {
+    allowed: async () => ({ ok: true as const }),
+    ask: async (_alias: string, _system: string, user: string) => {
+      asked.push(user);
+      return {
+        text: "ok",
+        model: "sonnet",
+        truncated: false,
+        usage: { promptTokens: 1, completionTokens: 1 },
+      };
+    },
+  } as unknown as ClaudeCli;
+  const llm = createLlm(openState(":memory:"), both, chat, undefined, cli);
+  const user = `документация\n\n${CACHE_BREAK}\n\nстатья`;
+  await llm.ask("review", "s", user, 100, 1);
+  assert.deepEqual(seen[0].user, [
+    { type: "text", text: "документация", cache_control: { type: "ephemeral" } },
+    { type: "text", text: "статья" },
+  ]);
+  await llm.ask("revise", "s", user, 100, 1);
+  assert.deepEqual(asked, ["документация\n\nстатья"]);
 });

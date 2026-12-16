@@ -149,6 +149,11 @@ deploy key `~/.ssh/github-bds-sat-<site>*` (не `authorized_keys`, он нуж�
   `bds-satellites`, site, этап, модель ответа, токены, $, ref = id кандидата). DSN `LLM_LEDGER_DB_URL` в env
   сайта (пишет bds-content `ops/llm_ledger_setup.sh`). Сбой журнала — строка `[llm-ledger]` в логе, прогон идёт.
   Расход за неделю: `select * from llm.weekly where project = 'bds-satellites' order by week desc;` (pg-mcp).
+- Кэш промпта (review, revise): строка `<!-- cache-break -->` в блоке «## user» шаблона делит сообщение на
+  стабильную часть темы (факты, исходник, документация) и изменяемую. Моделям `anthropic/` через OpenRouter
+  первая часть уходит с `cache_control` (запись 1.25 цены входа, чтение 0.1, живёт 5 минут). Включается
+  только в запросе конвейера, в настройках OpenRouter такого переключателя нет. Эффект виден по `cost_usd`
+  повторных вызовов темы в `llm.calls`; число кэшированных токенов журнал пока не пишет (нет в toolkit).
 
 ## 8. Ежедневное сопровождение
 
