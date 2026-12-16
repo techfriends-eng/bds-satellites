@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### Добавлено
+
+- mu-плагин `wp/mu-plugins/bds-sat-utm.php` (решение автора 2026-12-16): на каждой странице спутника все ссылки
+  на bigdataschool.ru получают `utm_source=<домен>&utm_medium=satellite&utm_campaign=<slug страницы>`, включая
+  шапку, подвал, старые посты и баннеры с `utm_source=bigdataschool`. С `BDS_SAT_COURSE_REDIRECT` в
+  `wp-config.php` старые страницы курсов spark-school.ru отдают 301 на курсы BDS. Выкладка — RUNBOOK §2.
+
 ## [0.1.81] — 2026-12-16
 
 ### Изменено

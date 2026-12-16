@@ -51,6 +51,13 @@ kafka-school.ru, spark-school.ru, python-school.ru — один VDS Timeweb (213
 и правит webmaster: передать ему файл из репо и путь назначения `wp-content/mu-plugins/`. Проверка после
 выкладки — запрос `OPTIONS` к REST (`curl -s -X OPTIONS https://<домен>/wp-json/wp/v2/posts`, в `schema.properties.meta` есть `_yoast_wpseo_title`). На 17.11 mu-плагины SEO стоят на всех четырёх сайтах.
 
+**UTM со спутника на BDS (решение автора 2026-12-16).** `wp/mu-plugins/bds-sat-utm.php` выкладывается так же,
+в `wp-content/mu-plugins/`. Метит все ссылки на bigdataschool.ru при отдаче страницы, базу не трогает. После
+выкладки сбросить страничный кэш. Проверка: `curl -s https://<домен>/ | grep -o 'bigdataschool.ru/?utm_source=[^"]*'`
+показывает домен спутника. Редирект старых страниц курсов включается строкой
+`define( 'BDS_SAT_COURSE_REDIRECT', true );` в `wp-config.php`, карта путей — константа `BDS_SAT_COURSE_MAP` в
+плагине (сейчас только spark-school.ru).
+
 ## 3. Карта файлов на хосте
 
 На progon у каждого сайта своё (RUNBOOK сайта §3): `/opt/bds-sat-<site>` (пакет — `node_modules/bds-satellites`),
