@@ -13,7 +13,12 @@ import { CANDIDATE_COLS, type Db } from "../store/db.ts";
  */
 export type Query = (sql: string, params: unknown[]) => Promise<unknown>;
 
-const UPSERT = `
+/**
+ * updated_at меняется только вместе со строкой. Раньше дату ставил каждый upsert, и пересинк журнала
+ * (sync после деплоя, 05.12 и 17.12) переносил старые отказы в текущую неделю отчёта, а такт, который
+ * трогал неизменную статью, не давал сработать сторожу `sat_stuck`.
+ */
+export const UPSERT = `
 INSERT INTO sat.articles (site, candidate_id, title, source_url, source_id, status, words, gates_ok, gates,
                           review_high, review_medium, wp_post_id, wp_url, wp_status, cost_usd, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now())
@@ -23,7 +28,17 @@ ON CONFLICT (site, candidate_id) DO UPDATE SET
   wp_post_id = COALESCE(EXCLUDED.wp_post_id, sat.articles.wp_post_id),
   wp_url = COALESCE(EXCLUDED.wp_url, sat.articles.wp_url),
   wp_status = COALESCE(EXCLUDED.wp_status, sat.articles.wp_status),
-  cost_usd = EXCLUDED.cost_usd, updated_at = now()`;
+  cost_usd = EXCLUDED.cost_usd,
+  updated_at = CASE WHEN (sat.articles.title, sat.articles.status, sat.articles.words, sat.articles.gates_ok,
+                          sat.articles.gates, sat.articles.review_high, sat.articles.review_medium,
+                          sat.articles.wp_post_id, sat.articles.wp_url, sat.articles.wp_status, sat.articles.cost_usd)
+                    IS DISTINCT FROM
+                         (EXCLUDED.title, EXCLUDED.status, EXCLUDED.words, EXCLUDED.gates_ok,
+                          EXCLUDED.gates, EXCLUDED.review_high, EXCLUDED.review_medium,
+                          COALESCE(EXCLUDED.wp_post_id, sat.articles.wp_post_id),
+                          COALESCE(EXCLUDED.wp_url, sat.articles.wp_url),
+                          COALESCE(EXCLUDED.wp_status, sat.articles.wp_status), EXCLUDED.cost_usd)
+               THEN now() ELSE sat.articles.updated_at END`;
 
 export function articleRow(db: Db, cfg: SiteConfig, candidateId: number): unknown[] {
   const c = db
