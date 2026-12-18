@@ -105,6 +105,7 @@ test("сбор: 503 и сеть повторяются одним проходо
     feed_errors: 1,
     feed_error_codes: { net: 1 },
     feed_retried_ok: 1,
+    feed_failed: ["bad"],
   });
 });
 
@@ -124,6 +125,9 @@ test("сбор: retryDelaysMs [] выключает повторы", async () =>
   );
   assert.equal(n, 3);
   assert.deepEqual(feedErrorStats(res).feed_error_codes, { "503": 3 });
+  // Упавшие ленты названы поимённо и отсортированы: по этому списку разбирают, бьётся ли
+  // отказ по конкретным источникам или по всем сразу.
+  assert.deepEqual(feedErrorStats(res).feed_failed, ["a", "b", "bad"]);
 });
 
 test("сбор: второй паузы нет, если после первого повтора повторять нечего", async () => {
