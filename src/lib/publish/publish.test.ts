@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { WpError, type WpClient } from "@techfriends-eng/toolkit/wp";
 import { parseSiteConfig } from "../config/site.ts";
-import { articleRow, createJournal } from "../journal/journal.ts";
+import { articleRow, createJournal, UPSERT } from "../journal/journal.ts";
 import { openState } from "../store/db.ts";
 import {
   gateNote,
@@ -165,6 +165,15 @@ test("журнал: статьи и прогон одной серией зап�
   assert.match(said[0], /журнал: не записан/);
   // журнал не настроен (нет SAT_DB_URL) — не сбой
   assert.equal(await j.close(null, 0), true);
+});
+
+test("журнал: дата статьи меняется только вместе со строкой", () => {
+  // 17.12: sync после деплоя переписал updated_at у 8 старых отказов spark, недельный отчёт показал «1 из 9»
+  assert.doesNotMatch(UPSERT, /updated_at = now\(\)/);
+  assert.match(
+    UPSERT,
+    /updated_at = CASE WHEN[\s\S]+IS DISTINCT FROM[\s\S]+ELSE sat\.articles\.updated_at END/,
+  );
 });
 
 const SEO_META =
