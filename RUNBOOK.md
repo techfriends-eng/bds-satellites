@@ -123,6 +123,10 @@ supan8n недоступен — план и статья идут без фра
 деплоится по RUNBOOK сайта §6 (`ops/deploy-site.sh`: ff-only, npm install со сборкой, образ визуализации,
 selfcheck, smoke). Откат — прежний тег в `package.json` сайта.
 
+С 2026-12-18 (ADR 0008) стенд и визуализация идут на auto08 локально: в env сайта нет `SAT_STAND_HOST`,
+`deploy-site.sh` сам собирает образ, отдельного деплоя стенда нет. Ниже — прежняя схема ADR 0007, нужна только
+для отката.
+
 Сторона стенда на progon (ADR 0007) деплоится отдельно, `ops/deploy-stand.sh`: без git, deploy key и
 `/etc/bds-sat-<site>.env`. package.json и package-lock.json берутся из клона сайта на auto08, потом `npm ci` и
 образ визуализации. Версия пакета на стенде должна совпасть с auto08, иначе `sat-remote` откажет «нужен деплой».
