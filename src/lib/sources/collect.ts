@@ -136,18 +136,29 @@ export async function collect(
   return out;
 }
 
-/** Сводка ошибок для sat.runs: коды и число лент, которые прошли только с повтора. */
+/** Сводка ошибок для sat.runs: коды, число лент с повтора и какие именно ленты упали. */
 export function feedErrorStats(res: FeedResult[]): {
   feed_errors: number;
   feed_error_codes: Record<string, number>;
   feed_retried_ok: number;
+  feed_failed: string[];
 } {
   const codes: Record<string, number> = {};
   for (const r of res)
     if (r.error) codes[errorCode(r.error)] = (codes[errorCode(r.error)] ?? 0) + 1;
+  // Какие именно ленты упали. Без этого списка «16 лент из 18 с кодом 503» не сводится к источнику:
+  // с 09.12 по 18.12 так падал только средний такт bds (10:5x МСК), а ночной и вечерний были чисты,
+  // и разобрать, бьётся ли это по конкретным каналам или по всем подряд, было нечем (находка 18.12).
+  // Список отсортирован, чтобы такты сравнивались между собой, и срезан — чтобы строка в sat.runs
+  // не росла без предела при большом каталоге лент.
+  const failed = res
+    .filter((r) => r.error)
+    .map((r) => r.sourceId)
+    .sort();
   return {
-    feed_errors: res.filter((r) => r.error).length,
+    feed_errors: failed.length,
     feed_error_codes: codes,
     feed_retried_ok: res.filter((r) => !r.error && (r.attempts ?? 1) > 1).length,
+    feed_failed: failed.slice(0, 50),
   };
 }
