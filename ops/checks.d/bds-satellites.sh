@@ -10,7 +10,14 @@ psql_sat() { sudo -u postgres psql -qtAX -d sat "$@"; }
 
 # Где смотреть лог такта. Сайты kafka, spark, python — юниты systemd на auto08 (ADR 0007/0008, не progon);
 # bds (сборщик предложений bds-offers) — cron на auto08 с логом в файле, юнита у него нет.
+# Имя сайта приходит из базы и попадает в команду, которую человек выполнит руками: чужие символы — без команды.
 sat_log_hint() { # <site> <строк>
+  case "$1" in
+    '' | *[!a-zA-Z0-9_-]*)
+      printf 'на auto08: журнал такта сайта (имя сайта в sat.runs нестандартное)'
+      return 0
+      ;;
+  esac
   if [ "$1" = bds ]; then
     printf "ssh auto08 'tail -n %s /home/ubuntu/bds-offers.log'" "$2"
   else
@@ -35,7 +42,7 @@ done < <(psql_sat -F'|' -c "
   select site, round(extract(epoch from now() - max(finished_at)) / 3600)::int
     from sat.runs where error is null group by site order by site")
 
-# Последний прогон сайта закончился ошибкой: сообщаем сразу, не дожидаясь недели тишины.
+# Последний прогон сайта закончился ошибкой: сообщаем сразу, не дожидаясь порога давности sat_run.
 # Дополняет OnFailure юнитов на auto08: смотрит журнал, поэтому видит и такт bds из cron, у которого юнита нет.
 while IFS='|' read -r site at err; do
   [ -n "$site" ] || continue
