@@ -1,12 +1,22 @@
 # shellcheck shell=bash
 # Доменные сторожа сайтов-спутников для общего /opt/monitoring/check.sh (toolkit ops/monitoring) на auto08.
-# Подключается через source; доступны note и grade. Данные — база sat (журнал, пишет progon).
+# Подключается через source; доступны note и grade. Данные — база sat на auto08 (журнал, пишут такты сайтов).
 # Установка на auto08:
 #   sudo install -m 640 -g monitoring ops/checks.d/bds-satellites.sh /opt/monitoring/checks.d/
-# Тишина — сбой (handbook standards/08 M8): progon включается по расписанию, и пропущенный прогон
-# изнутри не виден — его видит только этот сторож снаружи.
+# Тишина — сбой (handbook standards/08 M8): пропущенный прогон изнутри не виден — его видит только
+# этот сторож снаружи.
 
 psql_sat() { sudo -u postgres psql -qtAX -d sat "$@"; }
+
+# Где смотреть лог такта. Сайты kafka, spark, python — юниты systemd на auto08 (ADR 0007/0008, не progon);
+# bds (сборщик предложений bds-offers) — cron на auto08 с логом в файле, юнита у него нет.
+sat_log_hint() { # <site> <строк>
+  if [ "$1" = bds ]; then
+    printf "ssh auto08 'tail -n %s /home/ubuntu/bds-offers.log'" "$2"
+  else
+    printf "ssh auto08 'journalctl -u bds-sat-%s.service -n %s --no-pager'" "$1" "$2"
+  fi
+}
 
 if ! psql_sat -c 'select 1' >/dev/null 2>&1; then
   note sat_db crit "база sat недоступна" "sudo -u postgres psql -d sat -c '\\dt sat.*'"
@@ -20,18 +30,18 @@ fi
 while IFS='|' read -r site age_h; do
   [ -n "$site" ] || continue
   note "sat_run:$site" "$(grade "$age_h" 26 50)" "${age_h} ч назад" \
-    "ssh progon 'journalctl -u bds-sat-$site.service -n 50 --no-pager'"
+    "$(sat_log_hint "$site" 50)"
 done < <(psql_sat -F'|' -c "
   select site, round(extract(epoch from now() - max(finished_at)) / 3600)::int
     from sat.runs where error is null group by site order by site")
 
 # Последний прогон сайта закончился ошибкой: сообщаем сразу, не дожидаясь недели тишины.
-# Это замена OnFailure на progon: тревоги шлёт auto08, у progon нет ни токена, ни постоянной работы.
+# Дополняет OnFailure юнитов на auto08: смотрит журнал, поэтому видит и такт bds из cron, у которого юнита нет.
 while IFS='|' read -r site at err; do
   [ -n "$site" ] || continue
   if [ -n "$err" ]; then
     note "sat_last:$site" warn "последний прогон $at с ошибкой: ${err:0:120}" \
-      "ssh progon 'journalctl -u bds-sat-$site.service -n 80 --no-pager'"
+      "$(sat_log_hint "$site" 80)"
   else
     note "sat_last:$site" ok "последний прогон $at без ошибки"
   fi
