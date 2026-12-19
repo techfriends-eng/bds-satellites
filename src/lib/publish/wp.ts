@@ -234,6 +234,17 @@ async function publishOnce(
   }
   const tags =
     cfg.publish.tags && seo.keywords.length ? await wp.ensureTags(seo.keywords, creds) : undefined;
+  // Обложка отдельным запросом и раньше остального: Yoast пересчитывает og:image при сохранении записи,
+  // а WP REST в одном запросе сначала сохраняет запись и только потом ставит обложку. Смену
+  // _thumbnail_id Yoast не отслеживает, поэтому в og:image оставалась первая картинка текста
+  // (19.12, spark #9289: схема 1 вместо превью после повторной публикации с картинками).
+  if (draft.wp_post_id && featured !== undefined)
+    // contentHtml обязателен в toolkit; тот же текст уйдёт вторым запросом, лишней ревизии WP не создаёт
+    await wp.updateEntry(
+      draft.wp_post_id,
+      { contentHtml: content, featuredMedia: featured },
+      creds,
+    );
   const entry = draft.wp_post_id
     ? await wp.updateEntry(
         draft.wp_post_id,
