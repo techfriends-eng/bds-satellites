@@ -14,8 +14,8 @@ npm install && npm run gate
 - Код конвейера здесь не пишется и не копируется. Нужна правка поведения — в bds-satellites, затем
   отдельный коммит здесь с подъёмом тега в `package.json` и прогоном гейта.
 - Здесь меняются только `config/site.yaml`, `prompts/site/*.md`, `deploy/`, документы.
-- Секреты — только в `/etc/bds-sat-__SITE__.env` на progon, в репо — `deploy/*.env.example`.
-- Деплой — RUNBOOK §6 после push в `main`; ADR 0001 этого репо объясняет, почему по ssh.
+- Секреты — только в `/etc/bds-sat-__SITE__.env` на auto08, в репо — `deploy/*.env.example`.
+- Деплой — RUNBOOK §6 после push в `main`; хост сайта и стенда — auto08 (bds-satellites ADR 0007, 0008).
 - Публикация в WP только черновиком (`publish.status: draft`) до решения автора.
 
 ## Чего не трогать
