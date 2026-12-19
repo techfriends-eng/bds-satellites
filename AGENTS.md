@@ -17,7 +17,7 @@ npm run gate
   Расширение toolkit — отдельный релиз toolkit с тестами, затем подъём тега здесь.
 - Изменение поведения в том же коммите обновляет CHANGELOG, RUNBOOK и, если затронуто,
   `templates/site/` (тонкие репо сайтов получают это через `ops/new-site.sh` или ручной перенос).
-- Секреты — только в `/etc/bds-sat-<site>.env` на progon. В коде — `readSecret`.
+- Секреты — только в `/etc/bds-sat-<site>.env` на auto08 (ADR 0007). В коде — `readSecret`.
 - Релиз: CHANGELOG, `VERSION` и `package.json`, тег `vX.Y.Z`. Сайты поднимают тег сами.
 - Публикация в WP только черновиком (`publish.status: draft`) до решения автора.
 - Конвейер не пишет в Telegram: итоги — журнал хаба, сбои — тревоги мониторинга в LOGS.

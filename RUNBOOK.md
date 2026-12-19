@@ -25,17 +25,17 @@ Telegram не используется.
 ```mermaid
 flowchart LR
   feeds[Ленты сайта] --> collect
-  subgraph progon["progon (по расписанию)"]
+  subgraph host["auto08 (таймер сайта)"]
     collect[сбор] --> dedup[дедуп: URL, simhash,<br/>bigdataschool.ru, Stack Radar]
     dedup --> pre[предотбор] --> sel[отбор LLM]
     sel --> draft[план → статья WP-HTML]
-    draft --> stand[прогон кода<br/>docker compose]
+    draft --> stand[прогон кода<br/>docker compose, локально]
     stand --> gates[линтер sat +<br/>смысловая проверка]
     gates -->|провал| revise[переписывание<br/>по выводу] --> gates
     gates --> vis[схемы и превью] --> pub[черновик WP]
   end
   pub --> wp[(WordPress сайта)]
-  progon --> sat[(база sat, auto08)]
+  host --> sat[(база sat, auto08)]
   sat -. FDW, supan8n .-> hub[BDS Хаб]
   sr[(Stack Radar)] -. sat_reader .-> dedup
 ```
@@ -60,9 +60,9 @@ kafka-school.ru, spark-school.ru, python-school.ru — один VDS Timeweb (213
 
 ## 3. Карта файлов на хосте
 
-На progon у каждого сайта своё (RUNBOOK сайта §3): `/opt/bds-sat-<site>` (пакет — `node_modules/bds-satellites`),
-`/etc/bds-sat-<site>.env`, `/var/lib/bds-sat-<site>/{state.db,drafts,runs}`. Общий для сайтов на progon —
-только образ `bds-sat-visuals:<версия>`. Каталог черновика: `<slug>.html`, `<slug>_meta.md`, картинки
+На auto08 (ADR 0007, 0008) у каждого сайта своё (RUNBOOK сайта §3): `/opt/bds-sat-<site>` (пакет — `node_modules/bds-satellites`),
+`/etc/bds-sat-<site>.env`, `/var/lib/bds-sat-<site>/{state.db,drafts,runs}` (`runs` — прогоны стенда, `SAT_STAND_BASE`). Общий для сайтов —
+только образ Docker `bds-sat-visuals:<версия>` на том же хосте. На progon спутники не ходят. Каталог черновика: `<slug>.html`, `<slug>_meta.md`, картинки
 `<slug>_schemeN.jpg`, `<slug>_preview.jpg`, служебное в `.work/` (`research.json`, `run.json`, `gates.json`,
 `media.json`).
 
@@ -120,7 +120,7 @@ supan8n недоступен — план и статья идут без фра
 ## 6. Деплой
 
 Пакет: ветка → гейт → merge в `main` → тег `vX.Y.Z`. Сайт поднимает тег в своём `package.json` и
-деплоится по RUNBOOK сайта §6 (`ops/deploy-site.sh`: ff-only, npm install со сборкой, образ визуализации,
+деплоится на auto08 по RUNBOOK сайта §6 (`ops/deploy-site.sh`: ff-only, npm install со сборкой, образ визуализации,
 selfcheck, smoke). Откат — прежний тег в `package.json` сайта.
 
 С 2026-12-18 (ADR 0008) стенд и визуализация идут на auto08 локально: в env сайта нет `SAT_STAND_HOST`,
@@ -212,11 +212,12 @@ SAT_SITE_DIR=../bds-sat-kafka SAT_STATE_DIR=/tmp/sat scripts/sat.mjs collect   #
 
 Пакет на хост не ставится отдельно: его ставит `npm install` сайта. Нужны Node 22, python3, Docker, git;
 образ визуализации собирает `deploy-site.sh`. Первая установка сайта — одной командой автора на wsa100:
-`ops/bootstrap-site.sh <site>` (progon, установщик сайта, deploy key, секреты из `~/.config/sat/` через stdin,
+`ops/bootstrap-site.sh <site>` (скрипт написан под progon и после ADR 0007 не обновлён: хост в нём
+заменить на auto08; установщик сайта, deploy key, секреты из `~/.config/sat/` через stdin,
 деплой). Мне эти шаги классификатор не даёт: создание пользователей, `sudo` и секреты на хосте.
 
 Модели `claude-cli:` (с v0.1.35) — ещё Claude Code на хосте, общий для сайтов, версия как на wsa100:
-`sudo npm install -g --no-audit --no-fund @anthropic-ai/claude-code@2.1.326` (на progon стоит с 17.11).
+`sudo npm install -g --no-audit --no-fund @anthropic-ai/claude-code@2.1.326` (хост сайта — auto08).
 Токен и `DISABLE_AUTOUPDATER=1` — в env каждого сайта (§4): обновляется CLI только этой командой, с новой версией.
 `~/.claude` пишется в дом пользователя сайта, это его каталог состояния.
 
@@ -240,7 +241,8 @@ SAT_SITE_DIR=../bds-sat-kafka SAT_STATE_DIR=/tmp/sat scripts/sat.mjs collect   #
 | `gates.json`: замечание с `severity: "none"`, в detail «снято самой проверкой N» | проверка сама написала `verdict: ok` («согласуется», «верно», «оставить как есть») | ничего: такие замечания не валят тему и не идут в правку (v0.1.64); замечание без `kind` код один раз переспрашивает (`prompts/review-kind.md`), после переспроса без типа — high |
 | задания `*.py` падают без JVM/рантайма на хосте | раннер зовёт `.venv/bin/python` | `stand.pyRun` в конфиге сайта (spark — `spark-submit` в контейнере) |
 | схема не рендерится, Parse error | ошибка Mermaid в метаданных | черновик остаётся с `TODO_IMAGE`, правка в `_meta.md` и `sat visuals <id>` |
-| progon выключился посреди ручного прогона | `run-site.sh` запущен из ssh, lock в `/tmp` | только через юнит, RUNBOOK сайта §9; с v0.1.9 скрипт вне юнита отказывается |
+| `run-site.sh` из ssh отвечает «запуск только через юнит» | вне юнита lock попал бы в `/tmp` и не защищал от второго прогона | только через юнит, RUNBOOK сайта §9 |
+| `pull access denied for bds-sat-visuals:<версия>` в `sat.runs.error` | образа под версию пакета на auto08 нет: деплой не дошёл до сборки или образ стёрла чистка Docker (17.12 на progon — `docker system prune -af`) | деплой сайта (§6) или от пользователя сайта `node_modules/bds-satellites/ops/build-visuals.sh` в `/opt/bds-sat-<site>` |
 | прогон убит `status=15/TERM`, следом «пропуск» | unattended-upgrades + needrestart перезапустили юнит | `/etc/needrestart/conf.d/bds-sat.conf` ставит установщик сайта с v0.1.10; повторить §9 сайта |
 | в `fetchLog` «адрес вне разделов документации», `docs` в промпте «(нет)» | модель назвала страницу вне `docs` в `site.yaml`, нужной страницы нет в списке | добавить страницу или раздел в `docs`, проверить чтением (её текст, а не оглавление) |
 | видео YouTube в `unreadable` | модель `video` упала или видео длиннее часа; причина в `skip_reason` (шаг «видео») | §5, текст от автора |
