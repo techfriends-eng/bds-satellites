@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Готовность сайта на progon: общий selfcheck пакета с окружением сайта (RUNBOOK §9).
+# Готовность сайта на auto08: общий selfcheck пакета с окружением сайта (RUNBOOK §9).
 #   sudo -u bds-sat-__SITE__ -H /opt/bds-sat-__SITE__/ops/selfcheck.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."

@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### Изменено
+
+- Документация приведена к ADR 0007 и 0008: дом сайта, стенд и визуализация на auto08, на progon спутники не
+  ходят. RUNBOOK §2, §3, §6, §10, §11, `AGENTS.md`, `deploy/bds-sat.env.example`, `templates/site` (README,
+  AGENTS, RUNBOOK §2, §3, §6, §7, §9–§12, env.example, ADR 0001 сайта помечен заменённым). Код и поведение
+  не менялись. Не тронуты: комментарии в `ops/*.sh` и подсказки `ssh progon` в `ops/checks.d/bds-satellites.sh`.
+
 ## [0.1.84] — 2026-12-18
 
 ### Добавлено

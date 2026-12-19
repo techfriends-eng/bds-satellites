@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Первая установка сайта на progon (RUNBOOK §10). Запуск на progon от ubuntu (sudo), из любого места:
-#   scp ops/install-site.sh deploy/* progon:/tmp/bds-sat-__SITE__/ (с wsa100), затем на progon: bash /tmp/bds-sat-__SITE__/install-site.sh
+# Первая установка сайта на auto08 (RUNBOOK §10; до ADR 0007 — на progon). Запуск на хосте от ubuntu (sudo), из любого места:
+#   scp ops/install-site.sh deploy/* auto08:/tmp/bds-sat-__SITE__/ (с wsa100), затем на auto08: bash /tmp/bds-sat-__SITE__/install-site.sh
 # Идемпотентно: Node 22 (NodeSource), пользователь в группе docker, read-only deploy key репо сайта (handbook
 # gotchas/hosting.md#ro-deploy-key; пакет bds-satellites публичный, ставится без ключа), клон в /opt,
 # /var/lib, /etc env из .env.example, юниты, правка сторожа простоя (lock прогона спутника — занятость).

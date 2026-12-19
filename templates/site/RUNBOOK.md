@@ -14,22 +14,23 @@ handbook: v0.1. Общая часть конвейера (шаги, провер
 
 ```mermaid
 flowchart LR
-  eb[EventBridge: старт progon] --> t[bds-sat-__SITE__.timer]
-  t --> r[run-site.sh → sat tick]
+  t[bds-sat-__SITE__.timer на auto08] --> r[run-site.sh → sat tick]
+  r --> st[стенд и картинки:<br/>Docker на auto08]
   r --> wp[(WordPress __DOMAIN__)]
   r --> sat[(база sat на auto08)]
   sat -. FDW .-> hub[BDS Хаб]
 ```
 
-Схема шагов конвейера — RUNBOOK bds-satellites §2.
+Схема шагов конвейера — RUNBOOK bds-satellites §2. На progon сайт не ходит (bds-satellites ADR 0008).
 
-## 3. Карта файлов на хосте (progon)
+## 3. Карта файлов на хосте (auto08)
 
 | Путь | Что |
 |---|---|
 | `/opt/bds-sat-__SITE__` | клон репо, владелец `bds-sat-__SITE__`; пакет — `node_modules/bds-satellites` |
 | `/etc/bds-sat-__SITE__.env` | секреты, `640 root:bds-sat-__SITE__` |
-| `/var/lib/bds-sat-__SITE__/` | состояние: `state.db`, `drafts/<slug>/`, `runs/`, `PAUSE` |
+| `/var/lib/bds-sat-__SITE__/` | состояние: `state.db`, `drafts/<slug>/`, `runs/` (прогоны стенда, `SAT_STAND_BASE`), `PAUSE` |
+| образ Docker `bds-sat-visuals:<версия>` | схемы и превью; общий для сайтов, собирает деплой (§6) |
 | `/var/lib/bds-sat-__SITE__/.ssh/` | read-only deploy keys: репо сайта, bds-satellites |
 | `/etc/systemd/system/bds-sat-__SITE__.{service,timer}` | из `deploy/` |
 | `/etc/systemd/system/alert@bds-sat-__SITE__.service.service.d/repeat.conf` | тревога OnFailure не чаще раза в сутки (`install-site.sh`) |
@@ -46,13 +47,19 @@ stack-radar §5). Бэкап: `state.db` восстановим заново (п
 
 ## 6. Деплой
 
+Сайт живёт на auto08 (bds-satellites ADR 0007): код, секреты, состояние и таймер. С 2026-12-18 там же идут
+стенд и картинки (ADR 0008): в `/etc/bds-sat-__SITE__.env` нет `SAT_STAND_HOST`, образ `bds-sat-visuals:<версия>`
+собирает тот же деплой. На progon сайт не ходит, отдельного деплоя стенда нет.
+
+Деплой — `ops_run deploy-bds-sat-__SITE__` в ops-MCP auto08, если действие заведено (есть у kafka), иначе по ssh с wsa100:
+
 ```bash
-stand_progon.sh up                                                   # на wsa100: включить progon
-ssh progon 'sudo -u bds-sat-__SITE__ -H bash -lc "cd /opt/bds-sat-__SITE__ && node_modules/bds-satellites/ops/deploy-site.sh"'
+ssh auto08 'sudo -u bds-sat-__SITE__ -H bash -lc "cd /opt/bds-sat-__SITE__ && node_modules/bds-satellites/ops/deploy-site.sh"'
 ```
 
 Отказ при грязном дереве или без fast-forward. Откат: `git checkout <тег>` в `/opt/bds-sat-__SITE__`,
-`npm install`. Подъём версии пакета — правка тега в `package.json` отдельным коммитом.
+`npm install`. Подъём версии пакета — правка тега в `package.json` отдельным коммитом. Возврат стенда на
+progon — bds-satellites ADR 0008 п. 5.
 
 **SEO в WordPress (ToDo 99).** Метки из Keywords пишутся всегда (`publish.tags: true` по умолчанию). Поля Yoast
 пишутся только при `publish.seoMeta: true` и только после установки mu-плагина на сайт:
@@ -63,12 +70,11 @@ webmaster (файловый менеджер Timeweb или ssh, у нас до�
 
 ## 7. Мониторинг и алерты
 
-- Тревоги шлёт auto08, а не progon: у progon нет токена бота и он включается по требованию.
-  `OnFailure=alert@%n.service` в юните оставлен по handbook R1, но `alert@.service` на progon не ставится.
+- Тревоги шлёт auto08: `OnFailure=alert@%n.service` юнита (bds-satellites RUNBOOK §7) и сторож ниже.
+  Таймер стоит под общим мониторингом хоста, `unit:bds-sat-__SITE__.timer`.
 - Сторож на auto08 `checks.d/bds-satellites.sh` (toolkit `check.sh`, раз в 15 минут, тема 620):
   `sat_last:__SITE__` — последний прогон закончился с ошибкой, сразу;
-  `sat_run:__SITE__` — нет прогона без ошибки 180/348 ч (сутки без такта — уже сбой, пороги пока недельные;
-  упавший целиком прогон строки в `sat.runs` не оставляет и виден только так);
+  `sat_run:__SITE__` — нет прогона без ошибки 26/50 ч (упавший целиком прогон строки в `sat.runs` не оставляет и виден только так);
   `sat_stuck` — черновики без прохода проверок дольше 14 суток.
 - BDS Хаб, раздел «Спутники»: статьи, статусы, расход, ошибки за 7 дней.
 
@@ -79,35 +85,36 @@ webmaster (файловый менеджер Timeweb или ssh, у нас до�
 ## 9. Ручная проверка step-by-step
 
 ```bash
-stand_progon.sh up
-ssh progon 'sudo -u bds-sat-__SITE__ -H bash -lc "set -a; . /etc/bds-sat-__SITE__.env; set +a; /opt/bds-sat-__SITE__/node_modules/bds-satellites/ops/selfcheck.sh"'   # все OK
-ssh progon 'sudo systemctl start bds-sat-__SITE__.service; journalctl -u bds-sat-__SITE__ -n 5 --no-pager'  # не в свой день — «пропуск»
-ssh progon 'sudo systemctl set-environment SAT_FORCE=1 && sudo systemctl start --no-block bds-sat-__SITE__.service && sudo systemctl unset-environment SAT_FORCE'   # полный прогон всех шагов (sat run)
-ssh progon 'systemctl is-active bds-sat-__SITE__; journalctl -u bds-sat-__SITE__ -n 30 --no-pager -o cat'   # inactive — готово, JSON итога в конце
+ssh auto08 'sudo -u bds-sat-__SITE__ -H bash -lc "set -a; . /etc/bds-sat-__SITE__.env; set +a; /opt/bds-sat-__SITE__/node_modules/bds-satellites/ops/selfcheck.sh"'   # все OK, включая Docker и образ bds-sat-visuals
+ssh auto08 'sudo systemctl start bds-sat-__SITE__.service; journalctl -u bds-sat-__SITE__ -n 5 --no-pager'  # не в свой день — «пропуск»
+ssh auto08 'sudo systemctl set-environment SAT_FORCE=1 && sudo systemctl start --no-block bds-sat-__SITE__.service && sudo systemctl unset-environment SAT_FORCE'   # полный прогон всех шагов (sat run)
+ssh auto08 'systemctl is-active bds-sat-__SITE__; journalctl -u bds-sat-__SITE__ -n 30 --no-pager -o cat'   # inactive — готово, JSON итога в конце
 ```
 
-Полный прогон — только через юнит: lock в `/run/bds-sat-__SITE__/` держит progon включённым. Из ssh напрямую
-`run-site.sh` откажется, иначе сторож простоя выключил бы сервер через 30 минут.
+Прогон — только через юнит: lock в `/run/bds-sat-__SITE__/` не даёт двум прогонам идти разом, из ssh напрямую
+`run-site.sh` откажется. Без env сайта selfcheck о стенде ничего не скажет.
 
 Ожидаемо: в хабе новая строка «Прогоны», статьи в «Спутниках», черновики в WP.
 
 ## 10. Новый хост
 
-`ops/install-site.sh` (пользователь, ключи, клон, env, юниты, сторож простоя) → заполнить env → §6 → §9.
+`ops/install-site.sh` на auto08 (пользователь в группе `docker`, ключи, клон, env, юниты) → заполнить env,
+`SAT_STAND_HOST` не задавать → §6 → §9.
 
 ## 11. Аварии
 
 | Симптом | Причина | Действие |
 |---|---|---|
-| `sat_run` crit, progon выключен | EventBridge не стартовал инстанс | консоль AWS → расписание; разово `stand_progon.sh up` и §9 |
-| прогон «пропуск: чужие контейнеры» | на стенде идёт статья блога | ничего: следующий такт через 8 часов |
+| `sat_run` crit | таймер не сработал или такт падает до записи в журнал | `ssh auto08 'systemctl list-timers bds-sat-__SITE__.timer --no-pager; journalctl -u bds-sat-__SITE__ -n 50 --no-pager'`, затем §9 |
+| прогон «пропуск: чужие контейнеры» | на auto08 идут чужие контейнеры с лимитами больше 6 ГБ | ничего: следующий такт через 8 часов |
+| `pull access denied for bds-sat-visuals:<версия>` | образ не собран под версию пакета или стёрт чисткой Docker | §6: деплой собирает образ |
 | WP 401 `rest_not_logged_in` | Wordfence или логин не тот | handbook gotchas/wordpress.md#app-password-401 |
 | статья обрезана, `finishReason=length` | рассуждение модели съело ответ | handbook gotchas/llm.md#claude5-reasoning |
 
 ## 12. Шпаргалка
 
 ```bash
-ssh progon 'sudo -u bds-sat-__SITE__ touch /var/lib/bds-sat-__SITE__/PAUSE'    # пауза прогонов
-ssh progon 'systemctl list-timers bds-sat-__SITE__.timer --no-pager'           # следующий прогон
-ssh progon 'journalctl -u bds-sat-__SITE__ -n 100 --no-pager'                  # лог последнего прогона
+ssh auto08 'sudo -u bds-sat-__SITE__ touch /var/lib/bds-sat-__SITE__/PAUSE'    # пауза прогонов
+ssh auto08 'systemctl list-timers bds-sat-__SITE__.timer --no-pager'           # следующий прогон
+ssh auto08 'journalctl -u bds-sat-__SITE__ -n 100 --no-pager'                  # лог последнего прогона
 ```
