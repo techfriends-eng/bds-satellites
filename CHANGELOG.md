@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.1.85] — 2026-12-19
+
 ### Изменено
 
 - Документация приведена к ADR 0007 и 0008: дом сайта, стенд и визуализация на auto08, на progon спутники не
@@ -17,6 +19,11 @@
   запись, потом обложку, а Yoast считает `og:image` при сохранении и смену обложки сам не видит: в соцсетях
   оставалась первая картинка текста. Находка 19.12: spark #9289 после починки картинок показывал схему 1
   вместо превью. Уже вышедшему посту хватает одного повторного сохранения записи в WP.
+- Сторож `ops/checks.d/bds-satellites.sh`: подсказка в тревогах `sat_run:<site>` и `sat_last:<site>` вела на
+  `ssh progon 'journalctl …'`, хотя такты сайтов с ADR 0007/0008 идут на auto08 и журнала юнита на progon нет.
+  Теперь `ssh auto08 'journalctl -u bds-sat-<site>.service …'`, а для сайта `bds` (bds-offers, cron без юнита) —
+  `ssh auto08 'tail -n … /home/ubuntu/bds-offers.log'`. После релиза файл переустановить на auto08:
+  `sudo install -m 640 -g monitoring ops/checks.d/bds-satellites.sh /opt/monitoring/checks.d/`.
 
 ## [0.1.84] — 2026-12-18
 
