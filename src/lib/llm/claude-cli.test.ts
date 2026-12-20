@@ -241,6 +241,71 @@ test("claude-cli: проба упала — отказ с причиной, а �
   assert.match(res.why, /проба подписки не удалась: .*нет result; код 1; stderr: Invalid API key/);
 });
 
+test("parseStream: пустой или отсутствующий статус в первом событии не перебивает allowed (#76)", () => {
+  const ev = (info: object) => JSON.stringify({ type: "rate_limit_event", rate_limit_info: info });
+  const res = JSON.stringify({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    result: "ok",
+    usage: {},
+  });
+  const allowed = ev({
+    status: "allowed",
+    rateLimitType: "five_hour",
+    utilization: 0.2,
+    resetsAt: NOW + H,
+  });
+  for (const first of [
+    { rateLimitType: "seven_day" },
+    { status: "", rateLimitType: "seven_day" },
+  ]) {
+    assert.equal(
+      parseStream([ev(first), allowed, res].join("\n"), "haiku", NOW).limits?.status,
+      "allowed",
+    );
+    // Обратный порядок: пустой статус после allowed тоже ничего не меняет
+    assert.equal(
+      parseStream([allowed, ev(first), res].join("\n"), "haiku", NOW).limits?.status,
+      "allowed",
+    );
+  }
+  // Только пустые статусы: статус остаётся пустым (подписка не считается разрешённой)
+  assert.equal(parseStream([ev({ status: "" }), res].join("\n"), "haiku", NOW).limits?.status, "");
+  // Предупреждение и неизвестный статус после пустого сохраняются
+  const warn = ev({
+    status: "allowed_warning",
+    rateLimitType: "five_hour",
+    utilization: 0.9,
+    resetsAt: NOW + H,
+  });
+  assert.equal(
+    parseStream([ev({ status: "" }), warn, res].join("\n"), "haiku", NOW).limits?.status,
+    "allowed_warning",
+  );
+  const odd = ev({
+    status: "throttled",
+    rateLimitType: "five_hour",
+    utilization: 0.9,
+    resetsAt: NOW + H,
+  });
+  assert.equal(
+    parseStream([ev({ status: "" }), odd, allowed, res].join("\n"), "haiku", NOW).limits?.status,
+    "throttled",
+  );
+  // rejected после пустого по-прежнему побеждает
+  const rejected = ev({
+    status: "rejected",
+    rateLimitType: "five_hour",
+    utilization: 1,
+    resetsAt: NOW + H,
+  });
+  assert.equal(
+    parseStream([ev({ status: "" }), rejected, res].join("\n"), "haiku", NOW).limits?.status,
+    "rejected",
+  );
+});
+
 test("parseStream: статус наихудший по событиям, общее seven_day не вытесняется разновидностью", () => {
   const ev = (info: object) => JSON.stringify({ type: "rate_limit_event", rate_limit_info: info });
   const res = JSON.stringify({

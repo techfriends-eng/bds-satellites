@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Деплой сайта-спутника на progon, конфига offers — на auto08 (handbook standards/07, отклонение — ADR сайта: на progon нет
-# MCP-шлюза, вызов по ssh с wsa100). Запуск в клоне сайта от его пользователя:
-#   ssh progon 'sudo -u bds-sat-<site> -H bash -lc "cd /opt/bds-sat-<site> && node_modules/bds-satellites/ops/deploy-site.sh"'
+# Деплой сайта-спутника и конфига offers на auto08 (ADR 0007, 0008; handbook standards/07). Обычный путь —
+# ops-MCP auto08: ops_run deploy-bds-sat-<site> (kafka, spark, python) и deploy-bds-offers. Вручную, в клоне сайта
+# от его пользователя:
+#   ssh auto08 'sudo -u bds-sat-<site> -H bash -lc "cd /opt/bds-sat-<site> && node_modules/bds-satellites/ops/deploy-site.sh"'
+# На progon сайты не живут и деплой туда не ходит.
 # Первый деплой — ops/install-site.sh сайта. Шаги: чистое дерево → ff-only → npm install (сборка пакета
 # по prepare) → образ визуализации → selfcheck → smoke (sat sync пишет журнал хаба).
 set -euo pipefail

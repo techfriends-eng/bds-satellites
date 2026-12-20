@@ -147,8 +147,8 @@ export function parseStream(stdout: string, alias: string, now: number): CliResu
       const keepWeek = prev?.sevenDayGeneral === true && !w.sevenDayGeneral;
       limits = {
         status:
-          typeof info.status === "string"
-            ? worstStatus(prev?.status, info.status)
+          typeof info.status === "string" && info.status !== ""
+            ? worstStatus(prev?.status || undefined, info.status)
             : (prev?.status ?? ""),
         fiveHour: w.fiveHour ?? prev?.fiveHour,
         sevenDay: keepWeek || !w.sevenDay ? prev?.sevenDay : w.sevenDay,

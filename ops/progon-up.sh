@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# С ADR 0008 (2026-12-18) спутники это не используют: стенд и картинки идут на auto08 локально. Файл оставлен
+# в пакете для отката на схему ADR 0007.
 # Включить хост стенда (ADR 0007), вызывает конвейер на auto08 через SAT_STAND_UP, когда ssh до progon не отвечает.
 # Как bds-wiki-articles/stand_progon.sh up: AWS start-instances, ожидание running и ssh. Выключает сторож простоя progon.
 # Окружение (/etc/bds-sat-<site>.env): PROGON_ID, PROGON_REGION (eu-north-1), SAT_STAND_HOST (алиас ssh).
