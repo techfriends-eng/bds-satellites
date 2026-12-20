@@ -56,6 +56,9 @@ spark падали на статье 899: «pull access denied for bds-sat-visua
   на progon.
 - Образы стендов и `bds-sat-visuals` занимают диск auto08; старые теги чистит `build-visuals.sh`.
 - AWS-ключ на включение progon (`~bds-sat-<site>/.aws`) и ключ ssh сайта к progon на auto08 спутникам больше не
-  нужны, пока лежат на месте. На progon
-  остаются пользователи `bds-sat-<site>`, их каталоги и `authorized_keys`: уборка — отдельной задачей с
-  согласия автора.
+  нужны и убраны: kafka и python 2026-12-19, spark 2026-12-20, копии в
+  `/root/backup/bds-sat-cleanup-2026-12-19/<пользователь>/` на auto08.
+- На progon пользователей `bds-sat-<site>`, их каталогов (`/var/lib/bds-sat-<site>`, `/opt/bds-sat-<site>`) и
+  `authorized_keys` больше нет: уборка с согласия автора сделана 2026-12-19 (kafka, python) и 2026-12-20
+  (spark). Архивы лежат на progon в `/home/ubuntu/backup/bds-sat-cleanup-2026-12-19/`, образы Docker не
+  тронуты. Откат по п. 5 решения теперь требует ещё и вернуть пользователя и каталоги из архива.
