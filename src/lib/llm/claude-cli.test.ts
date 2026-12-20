@@ -272,6 +272,27 @@ test("parseStream: пустой или отсутствующий статус �
   }
   // Только пустые статусы: статус остаётся пустым (подписка не считается разрешённой)
   assert.equal(parseStream([ev({ status: "" }), res].join("\n"), "haiku", NOW).limits?.status, "");
+  // Предупреждение и неизвестный статус после пустого сохраняются
+  const warn = ev({
+    status: "allowed_warning",
+    rateLimitType: "five_hour",
+    utilization: 0.9,
+    resetsAt: NOW + H,
+  });
+  assert.equal(
+    parseStream([ev({ status: "" }), warn, res].join("\n"), "haiku", NOW).limits?.status,
+    "allowed_warning",
+  );
+  const odd = ev({
+    status: "throttled",
+    rateLimitType: "five_hour",
+    utilization: 0.9,
+    resetsAt: NOW + H,
+  });
+  assert.equal(
+    parseStream([ev({ status: "" }), odd, allowed, res].join("\n"), "haiku", NOW).limits?.status,
+    "throttled",
+  );
   // rejected после пустого по-прежнему побеждает
   const rejected = ev({
     status: "rejected",
