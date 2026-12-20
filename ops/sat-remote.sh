@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# С ADR 0008 (2026-12-18) спутники это не используют: стенд и картинки идут на auto08 локально. Файл оставлен
+# в пакете для отката на схему ADR 0007.
 # Сторона progon для стенда и картинок (ADR 0007). Принудительная команда ключа сайта в
 # ~bds-sat-<site>/.ssh/authorized_keys на progon:
 #   command="/opt/bds-sat-<site>/node_modules/bds-satellites/ops/sat-remote.sh",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA... bds-sat-<site>@auto08
