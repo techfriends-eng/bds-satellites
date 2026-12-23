@@ -179,11 +179,15 @@ export function postMark(candidateId: number): string {
  * Черновик, созданный прошлым тактом, о котором база не узнала (таймаут ответа, падение процесса).
  * Свой — только с пометкой темы и ещё в статусе draft: чужую запись с тем же slug не трогаем.
  */
-async function lostPost(deps: PublishDeps, draft: DraftRef, slug: string): Promise<number | null> {
+async function lostPost(
+  deps: PublishDeps,
+  draft: DraftRef,
+  slug: string,
+): Promise<Published | null> {
   const found = await deps.wp.findEntry(slug, deps.creds);
   if (found?.status !== "draft") return null;
   const raw = await deps.wp.rawContent(found.id, deps.creds);
-  return raw.includes(postMark(draft.candidate_id)) ? found.id : null;
+  return raw.includes(postMark(draft.candidate_id)) ? found : null;
 }
 
 async function publishOnce(
@@ -254,7 +258,10 @@ async function publishOnce(
     db
       .prepare("UPDATE drafts SET wp_post_id = ?, wp_url = ?, wp_status = ? WHERE id = ?")
       .run(p.id, p.link, p.status, draft.id);
-  const postId = draft.wp_post_id ?? (await lostPost(deps, draft, slug));
+  const lost = draft.wp_post_id ? null : await lostPost(deps, draft, slug);
+  // Найденный — в базу до обновления: оно стирает пометку, и второй потерянный ответ снова дал бы дубль.
+  if (lost) save(lost);
+  const postId = draft.wp_post_id ?? lost?.id ?? null;
   // Обложка отдельным запросом и раньше остального: Yoast пересчитывает og:image при сохранении записи,
   // а WP REST в одном запросе сначала сохраняет запись и только потом ставит обложку. Смену
   // _thumbnail_id Yoast не отслеживает, поэтому в og:image оставалась первая картинка текста

@@ -145,7 +145,16 @@ export function selfDismissed(i: Issue): boolean {
   return closed && !turn;
 }
 
-export async function gate(deps: GateDeps, draft: Draft, slug: string): Promise<GatesReport> {
+/**
+ * Код не прошёл стенд — статья всё равно не готова, и смысловая проверка ждёт удачного прогона: иначе тема с
+ * упавшим стендом платила бы за неё каждый второй такт. `always` — для переделки: правке нужны замечания.
+ */
+export async function gate(
+  deps: GateDeps,
+  draft: Draft,
+  slug: string,
+  always = false,
+): Promise<GatesReport> {
   const { db, cfg } = deps;
   const paths = draftPaths(draft.dir, slug);
   // Правки revise и align и черновики до v0.1.40 могли оставить старую кнопку: чиним до линтера.
@@ -191,7 +200,8 @@ export async function gate(deps: GateDeps, draft: Draft, slug: string): Promise<
   };
   // Лист фактов (ADR 0006): проверка сверяет текст о результате с листом текущего прогона.
   const sheet = ran ? await factSheet(deps, draft, slug) : null;
-  const issues = await review(deps, html, r.docs, draft.candidate_id, formatFacts(sheet));
+  const issues =
+    ran || always ? await review(deps, html, r.docs, draft.candidate_id, formatFacts(sheet)) : [];
   const high = issues.filter((i) => i.severity === "high").length;
   const dropped = issues.filter((i) => i.severity === "none").length;
   checks.review = {
@@ -461,7 +471,7 @@ export async function rework(deps: GateDeps, draft: Draft, slug: string): Promis
   // Стенд мог не пройти раньше из-за самого стенда. Новый провал не отменяет правку текста.
   if (!standOk(draft.dir)) await standAligned(deps, draft, slug);
   else if (!aligned(draft.dir)) await align(deps, draft, slug);
-  await gate(deps, draft, slug); // gates.json мог устареть с прошлого релиза, правке нужны свежие провалы
+  await gate(deps, draft, slug, true); // gates.json мог устареть с прошлого релиза, правке нужны свежие провалы
   for (let i = 0; i < deps.cfg.gates.maxRevisions; i++) {
     if (await reviseOnce(deps, draft, slug, i === 0 ? [REWORK_ISSUE] : [])) {
       if (!(await standAligned(deps, draft, slug))) return false;

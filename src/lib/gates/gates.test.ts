@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { parseSiteConfig } from "../config/site.ts";
 import { BudgetExceeded, type Llm, type Stage } from "../llm/client.ts";
+import { sweepExhausted, standStuck } from "../pipeline.ts";
+import { fixesLeft } from "../stand/check.ts";
 import { openState } from "../store/db.ts";
 import { loadStyle } from "../style/rules.ts";
 import { images, links, sourceLinked, sourceNumbers, sourceUse, uniqueness } from "./checks.ts";
@@ -185,7 +187,7 @@ test("проверка: verdict ok и «оставить как есть» не 
     asked.push(String(user));
     return answers.shift() ?? "";
   };
-  const rep = await gate(d, { candidate_id: 5, dir }, "s1");
+  const rep = await gate(d, { candidate_id: 5, dir }, "s1", true);
   assert.equal(asked.length, 2, "один переспрос");
   assert.match(asked[1], /скорее нюанс/);
   assert.ok(!asked[1].includes("в тексте 3"), "замечание с типом не переспрашивается");
@@ -511,4 +513,39 @@ test("проверка прервана после правки: следующ�
   };
   assert.equal(await stop("<p>a</p>", "<p>b</p>"), "ran", "текст: сразу к проверкам");
   assert.equal(await stop("echo real", "echo new"), "drafted", "код: сначала стенд");
+});
+
+test("правка сломала код: число платных вызовов конечно, тема не молчит", async () => {
+  const html = `<p>a</p>\n${pre("bash", "# run.sh\nexit 7")}\n<!-- output run.sh -->\n${pre("generic", "вывод")}`;
+  const { db, dir } = setup(html);
+  writeFileSync(join(dir, ".work", "run.json"), JSON.stringify({ ok: false, results: {} }));
+  db.prepare("UPDATE candidates SET status = 'run_failed' WHERE id = 5").run();
+  const asked: string[] = [];
+  const d = deps(db, {});
+  d.exec = () => ({ rc: 7, out: "boom", seconds: 1 });
+  d.llm.ask = async (stage) => {
+    asked.push(stage);
+    db.prepare(
+      "INSERT INTO llm_calls (at, stage, model, candidate_id) VALUES ('x', ?, 'm', 5)",
+    ).run(stage);
+    return stage === "review" ? '{"issues": []}' : '{"cause": "?", "files": {}}';
+  };
+  const journal = { stats: {} as Record<string, unknown> };
+  const draft = { candidate_id: 5, dir };
+  for (let tick = 0; tick < 20; tick++) {
+    sweepExhausted({ db, cfg, ids: [], journal });
+    if (tick % 2 === 0) await gate(d, draft, "s1");
+    else {
+      await finish(d, draft, "s1");
+      journal.stats = {};
+      standStuck({ db, cfg, journal }, 5);
+    }
+  }
+  assert.equal(asked.filter((s) => s === "fix").length, cfg.stand.maxFixes * 3);
+  assert.equal(asked.filter((s) => s === "review").length, 0);
+  assert.match(String(journal.stats.errors), /починки кончились/);
+  db.prepare(
+    "INSERT INTO llm_calls (at, stage, model, candidate_id) VALUES ('x', 'revise', 'm', 5)",
+  ).run();
+  assert.equal(fixesLeft(db, cfg, 5), cfg.stand.maxFixes * 3, "новая правка даёт новые починки");
 });

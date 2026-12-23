@@ -415,7 +415,7 @@ test("снять с расписания: POST status=draft", async () => {
 test("сбой расписания и потерянный ответ WP не плодят черновики", async () => {
   const { db } = setup();
   const posts: { id: number; raw: string; status: string }[] = [];
-  let fail: "answer" | "dates" | null = "answer";
+  let fail: "answer" | "update" | "dates" | null = "answer";
   const view = (p: { id: number; status: string }) => ({
     id: p.id,
     link: "L",
@@ -432,7 +432,11 @@ test("сбой расписания и потерянный ответ WP не �
       if (fail === "answer") throw new Error("таймаут ответа");
       return view(post);
     },
-    updateEntry: async () => view(posts[0]),
+    updateEntry: async (_id: number, i: { contentHtml: string }) => {
+      posts[0].raw = i.contentHtml;
+      if (fail === "update") throw new Error("таймаут обновления");
+      return view(posts[0]);
+    },
     entryDates: async () => {
       if (fail === "dates") throw new Error("таймаут дат");
       return [];
@@ -456,9 +460,12 @@ test("сбой расписания и потерянный ответ WP не �
     (db.prepare("SELECT wp_post_id AS n FROM drafts WHERE id = 1").get() as { n: number | null }).n;
   await assert.rejects(go(), /таймаут ответа/);
   assert.equal(postId(), null);
+  fail = "update";
+  await assert.rejects(go(), /таймаут обновления/);
+  assert.equal(postId(), 100, "найденный черновик записан до обновления");
   fail = "dates";
   await assert.rejects(go(), /таймаут дат/);
-  assert.equal(postId(), 100, "свой черновик найден по пометке, номер записан до расписания");
+  assert.equal(postId(), 100, "номер записан до расписания");
   fail = null;
   assert.equal(((await go()) as { status: string }).status, "future");
   assert.equal(posts.length, 1);

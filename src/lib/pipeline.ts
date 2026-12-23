@@ -46,7 +46,7 @@ import { pick, score } from "./select/rank.ts";
 import { prefilter } from "./select/prefilter.ts";
 import { adopt } from "./sources/adopt.ts";
 import { collect, feedErrorStats } from "./sources/collect.ts";
-import { checkDraft } from "./stand/check.ts";
+import { checkDraft, fixesLeft } from "./stand/check.ts";
 import { CANDIDATE_COLS, nowIso, openState, type Db } from "./store/db.ts";
 import { weekStart } from "./schedule.ts";
 import { loadStyle } from "./style/rules.ts";
@@ -440,6 +440,19 @@ export async function runSteps<S extends AnyStep>(
   return error;
 }
 
+/** Починки стенда кончились: тема не снимается (ADR 0004), но и не молчит — ошибка этапа, код 1. */
+export function standStuck(
+  ctx: Pick<Ctx, "db" | "cfg"> & { journal: { stats: Record<string, unknown> } },
+  id: number,
+): void {
+  const { status } = ctx.db.prepare("SELECT status FROM candidates WHERE id = ?").get(id) as {
+    status: string;
+  };
+  if (status !== "run_failed" || fixesLeft(ctx.db, ctx.cfg, id) > 0) return;
+  const list = (ctx.journal.stats.errors ??= []) as string[];
+  list.push(`stand ${id}: код не прошёл стенд, починки кончились, нужен sat rework ${id}`);
+}
+
 const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
   async collect(ctx) {
     const { db, cfg, journal } = ctx;
@@ -609,6 +622,7 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
       dropStrayPreviews(d.dir);
       try {
         if (await finish(ctx.gateDeps, d, slugOf(d.dir))) continue;
+        standStuck(ctx, d.candidate_id);
         dropExhausted(ctx, d.candidate_id);
       } catch (err) {
         errorOf(ctx, "revise", d.candidate_id, err);
@@ -682,7 +696,7 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
     // rejected — тема, снятая после потолка правок (ADR 0004): автор возвращает её явным id.
     for (const d of drafts(
       ctx.db,
-      ["ready", "gate_failed", "ran", "run_failed", "rejected"],
+      ["ready", "gate_failed", "drafted", "ran", "run_failed", "rejected"],
       ctx.ids,
     )) {
       const slug = slugOf(d.dir);
