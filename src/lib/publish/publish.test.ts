@@ -791,6 +791,38 @@ test("пост без отпечатка: снимок до переделки, 
   assert.ok("edited" in (await s.go()));
 });
 
+test("старый пост без отпечатка: сбой WP перед переделкой не выдаёт её за правку автора", async () => {
+  const down = async () => {
+    throw new Error("таймаут");
+  };
+  const reworked = async (author: (post: PostSnapshot) => void) => {
+    const s = editing("draft");
+    await s.go();
+    s.db.prepare("UPDATE drafts SET wp_seen = NULL").run();
+    author(s.post);
+    await rememberOld(s.db, cfg, down);
+    writeFileSync(join(s.dir, "s1.html"), "<p>Переделанный текст</p>\n");
+    await rememberOld(s.db, cfg, s.snapshot);
+    return { s, res: await s.go() };
+  };
+  const clean = await reworked(() => {});
+  assert.ok("id" in clean.res, "переделка доходит до WP");
+  assert.match(clean.s.post.content, /Переделанный/);
+  const text = await reworked((p) => (p.content += "<p>от автора</p>"));
+  assert.ok("edited" in text.res);
+  const title = await reworked((p) => (p.title = "Заголовок автора"));
+  assert.ok("edited" in title.res);
+});
+
+test("пост из sat adopt до первой записи отметку не получает", async () => {
+  const s = editing("draft");
+  await s.go();
+  s.db.prepare("UPDATE drafts SET wp_seen = NULL, wp_url = NULL").run();
+  await rememberOld(s.db, cfg, s.snapshot);
+  const row = s.db.prepare("SELECT wp_seen FROM drafts").get() as { wp_seen: string | null };
+  assert.equal(row.wp_seen, null);
+});
+
 test("пост в расписании не получает заглушку вместо схемы", async () => {
   const s = editing("future");
   await s.go();

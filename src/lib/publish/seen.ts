@@ -51,17 +51,19 @@ export function textPrint(html: string): string {
 
 /**
  * Отметка «запись начата»: отпечаток поста до неё и отпечаток отправленного текста. Ответ WP мог
- * потеряться, тогда следующий такт узнаёт свой пост и до записи, и после.
+ * потеряться, тогда следующий такт узнаёт свой пост и до записи, и после. С заголовком сверяется и он.
  */
-export function pendingMark(before: string | null, sentHtml: string): string {
-  return `pending:${before ?? ""}:${textPrint(sentHtml)}`;
+export function pendingMark(before: string | null, sentHtml: string, title?: string): string {
+  const mark = `pending:${before ?? ""}:${textPrint(sentHtml)}`;
+  return title === undefined ? mark : `${mark}:${textPrint(title)}`;
 }
 
 /** Пост такой, каким его оставила последняя запись конвейера (или начатая и прерванная). */
 export function isOurs(post: PostSnapshot, seen: string): boolean {
   if (!seen.startsWith("pending:")) return fingerprint(post) === seen;
-  const [, before, sent] = seen.split(":");
-  return fingerprint(post) === before || textPrint(post.content) === sent;
+  const [, before, sent, title] = seen.split(":");
+  if (fingerprint(post) === before) return true;
+  return textPrint(post.content) === sent && (!title || textPrint(post.title) === title);
 }
 
 /**

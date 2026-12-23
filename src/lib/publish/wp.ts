@@ -9,7 +9,7 @@ import { parseVisuals } from "@techfriends-eng/toolkit/visuals";
 import { leadTermsOf, normalizeArticle } from "../article/html.ts";
 import { pickSlot } from "./slot.ts";
 import { courseLinks } from "./courses.ts";
-import { authorEdit, fingerprint, pendingMark, type PostSnapshot } from "./seen.ts";
+import { authorEdit, fingerprint, isOurs, pendingMark, type PostSnapshot } from "./seen.ts";
 import { adoptedPost } from "../sources/adopt.ts";
 
 /*
@@ -221,9 +221,11 @@ export async function publishDraft(
 }
 
 /**
- * Отпечатки постов, записанных до их появления: пока черновик на диске тот же, что ушёл в WP. Позже, после
- * `sat rework`, сверять было бы не с чем, и переделка выглядела бы правкой автора. Пост, который с диском
- * не сходится, остаётся без отпечатка: его правил человек. Сбой WP по одному посту не мешает остальным.
+ * Отпечатки постов, записанных до их появления. Сначала, без сети, в базу уходит отметка о тексте с диска:
+ * он тот же, что ушёл в WP. После `sat rework` сверять было бы не с чем, и переделка выглядела бы правкой
+ * автора, даже если WP в этот запуск не ответил. Потом отметку сменяет полный отпечаток поста; сбой WP
+ * оставляет её до следующего запуска. Пост, который с отметкой не сходится, правил человек.
+ * Без адреса (`wp_url`) пост из `sat adopt`, куда конвейер ещё не писал: его текст заменит первая запись.
  */
 export async function rememberOld(
   db: Db,
@@ -232,25 +234,39 @@ export async function rememberOld(
 ): Promise<void> {
   const rows = db
     .prepare(
-      `SELECT id, dir, wp_post_id, wp_status FROM drafts WHERE wp_seen IS NULL AND wp_post_id IS NOT NULL
+      `SELECT id, dir, wp_post_id, wp_status, wp_seen FROM drafts
+       WHERE (wp_seen IS NULL OR wp_seen LIKE 'pending::%') AND wp_post_id IS NOT NULL AND wp_url IS NOT NULL
          AND wp_status IS NOT NULL AND wp_status NOT IN ('publish', 'deleted')`,
     )
-    .all() as { id: number; dir: string; wp_post_id: number; wp_status: string }[];
+    .all() as {
+    id: number;
+    dir: string;
+    wp_post_id: number;
+    wp_status: string;
+    wp_seen: string | null;
+  }[];
+  const write = db.prepare("UPDATE drafts SET wp_seen = ? WHERE id = ?");
   for (const r of rows) {
-    const slug = basename(r.dir);
-    const paths = draftPaths(r.dir, slug);
-    if (!existsSync(paths.html) || !existsSync(paths.meta)) continue;
     try {
-      const meta = readFileSync(paths.meta, "utf8");
-      const html = normalizeArticle(readFileSync(paths.html, "utf8"), leadTermsOf(meta));
+      r.wp_seen ??= diskMark(cfg, r.dir);
+      if (!r.wp_seen) continue;
+      write.run(r.wp_seen, r.id);
       const post = await snapshot(r.wp_post_id);
-      const mine = { title: titleOf(meta, slug), html: courseLinks(html, cfg, slug).html };
-      if (post.status === "trash" || authorEdit(post, null, r.wp_status, mine)) continue;
-      db.prepare("UPDATE drafts SET wp_seen = ? WHERE id = ?").run(fingerprint(post), r.id);
+      if (post.status !== "trash" && isOurs(post, r.wp_seen)) write.run(fingerprint(post), r.id);
     } catch (err) {
       console.error(`отпечаток поста WP ${r.wp_post_id}: ${(err as Error).message.split("\n")[0]}`);
     }
   }
+}
+
+/** Отметка о черновике на диске, каким он ушёл в WP; null — файлов нет. */
+function diskMark(cfg: SiteConfig, dir: string): string | null {
+  const slug = basename(dir);
+  const paths = draftPaths(dir, slug);
+  if (!existsSync(paths.html) || !existsSync(paths.meta)) return null;
+  const meta = readFileSync(paths.meta, "utf8");
+  const html = normalizeArticle(readFileSync(paths.html, "utf8"), leadTermsOf(meta));
+  return pendingMark(null, courseLinks(html, cfg, slug).html, titleOf(meta, slug));
 }
 
 /** Пометка нового поста: по ней свой черновик узнаётся, если ответ WP на создание потерялся. */
