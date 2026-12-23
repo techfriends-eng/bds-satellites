@@ -1,136 +1,108 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { RunResults } from "../stand/runner.ts";
+import { serve, STAND_BUDGET_MS, type Request, type StandRunner } from "../stand/serve.ts";
 import {
   CALL_TIMEOUT_MS,
-  STAND_BUDGET_MS,
   callRemote,
+  envelope,
   remoteStand,
-  remoteVisuals,
-  serve,
-  socketTransport,
+  StandBusy,
   standFromEnv,
   standResults,
-  type Request,
-  type StandRunner,
   type Transport,
-  type Visuals,
 } from "./remote.ts";
 
-const V = "0.1.73";
 const base = () => mkdtempSync(join(tmpdir(), "sat-remote-"));
-const theme = {
-  brand: { primary: "#2F6F73", accent: "#A9CBD4", background: "#F4F8F9", text: "#232C3D" },
-  base: {},
+const request: Request = {
+  project: "sat-kafka-562",
+  files: [
+    ["run.sh", "echo ok\n"],
+    ["app/main.sh", "echo пример\n"],
+  ],
+  outputs: ["run.sh", "app/main.sh"],
+  pyRun: "",
 };
 
-/** Транспорт без ssh: запрос сразу в serve, как сделал бы sat-remote на progon. */
-function loopback(stand?: StandRunner, visuals?: Visuals): Transport {
-  const b = base();
-  return (input) => ({
-    rc: 0,
-    out: JSON.stringify(serve(input, { version: V, base: b, stand, visuals })),
-    err: "",
-  });
-}
+/** Настоящая сторона стенда без ssh, сокета и Docker: boot.mjs с раннером из запроса. */
+const boot =
+  (runs = base()): Transport =>
+  (input) => {
+    const r = spawnSync(
+      process.execPath,
+      ["--experimental-strip-types", "--no-warnings", join("ops", "stand", "boot.mjs")],
+      { input, encoding: "utf8", env: { ...process.env, SAT_STAND_BASE: runs, TMPDIR: base() } },
+    );
+    return { rc: r.status ?? 1, out: r.stdout, err: r.stderr };
+  };
 
-test("stand: файлы и выходы доходят до раннера, результаты возвращаются", () => {
-  let seen: {
-    project: string;
-    files: Map<string, string>;
-    outputs: string[];
-    pyRun: string;
-  } | null = null;
-  const results: RunResults = { "run.sh": { rc: 0, out: "ok", seconds: 1 } };
-  const stand = remoteStand(
-    V,
-    loopback((project, files, outputs, pyRun) => {
-      seen = { project, files, outputs, pyRun };
-      return results;
-    }),
-  );
-  const files = new Map([
-    ["run.sh", "echo ok\n"],
-    ["app/main.py", "print(1)\n"],
-  ]);
-  assert.deepEqual(stand("sat-kafka-562", files, ["run.sh", "app/main.py"], "py {file}"), results);
-  assert.equal(seen!.project, "sat-kafka-562");
-  assert.deepEqual([...seen!.files], [...files]);
-  assert.deepEqual(seen!.outputs, ["run.sh", "app/main.py"]);
-  assert.equal(seen!.pyRun, "py {file}");
+test("stand: раннер едет с запросом, выполняется на стенде, результаты возвращаются", () => {
+  const { project, files, outputs, pyRun } = request;
+  const res = remoteStand(boot())(project, new Map(files), outputs, pyRun);
+  assert.deepEqual(Object.keys(res), outputs);
+  assert.equal(res["run.sh"].out, "ok\n");
+  assert.equal(res["app/main.sh"].out, "пример\n");
 });
 
-test("serve: другая версия пакета — отказ с подсказкой про деплой", () => {
-  const res = serve(JSON.stringify({ v: "0.1.1", op: "stand" }), { version: V, base: base() });
-  assert.equal(res.ok, false);
-  assert.match((res as { error: string }).error, /нужен деплой/);
+test("раннер и serve импортируют только модули Node и друг друга: больше на стенд ничего не едет", () => {
+  for (const name of ["runner.ts", "serve.ts"]) {
+    const src = readFileSync(join("src", "lib", "stand", name), "utf8");
+    for (const [, from] of src.matchAll(/(?:from|import\()\s*"([^"]+)"/g))
+      assert.match(from, /^node:|^\.\/runner\.ts$/, `${name}: ${from}`);
+  }
 });
 
-test("serve: имена проекта, файлов и картинок проверяются на хосте стенда", () => {
+test("стенд с другим договором отказывает и говорит, что обновить; не JSON — тоже ответ", () => {
+  const old = JSON.stringify({ ...JSON.parse(envelope(request)), v: 0 });
+  assert.throws(() => callRemote(boot(), old), /deploy-stand/);
+  assert.throws(() => callRemote(boot(), "{"), /запрос не JSON/);
+});
+
+test("serve: имена проекта и файлов проверяются на хосте стенда", () => {
   const never: StandRunner = () => {
     throw new Error("раннер не должен запускаться");
   };
-  const ask = (req: Record<string, unknown>) =>
-    serve(JSON.stringify({ v: V, ...req }), { version: V, base: base(), stand: never });
   const bad = [
-    ask({ op: "stand", project: "../etc", files: [["run.sh", ""]], outputs: [], pyRun: "" }),
-    ask({ op: "stand", project: "sat-kafka-1", files: [["../x.sh", ""]], outputs: [], pyRun: "" }),
-    ask({ op: "scheme", file: "../a.jpg", mermaid: "", theme }),
-    ask({ op: "preview", raw: "/etc/passwd", data: "", file: "a_preview.jpg", background: "#fff" }),
-    ask({ op: "rm" }),
+    serve({ ...request, project: "../etc" }, never),
+    serve({ ...request, files: [["../x.sh", ""]] }, never),
   ];
-  for (const r of bad) assert.equal(r.ok, false, JSON.stringify(r));
+  for (const r of bad) assert.match((r as { error: string }).error, /плохое имя|плохие имена/);
+  assert.match((serve(request, never) as { error: string }).error, /не должен запускаться/);
 });
 
-test("visuals: схема и превью возвращаются файлом в каталог темы", () => {
-  const visuals: Visuals = {
-    scheme: (dir, file, mermaid) => writeFileSync(join(dir, file), `png:${mermaid}`),
-    preview: (dir, raw, file) =>
-      writeFileSync(join(dir, file), `jpg:${readFileSync(join(dir, raw), "utf8")}`),
-  };
-  const remote = remoteVisuals(V, loopback(undefined, visuals));
-  const dir = base();
-  remote.scheme(dir, "x_scheme1.jpg", "graph LR; a-->b", theme);
-  assert.equal(readFileSync(join(dir, "x_scheme1.jpg"), "utf8"), "png:graph LR; a-->b");
-  mkdirSync(join(dir, ".work"));
-  writeFileSync(join(dir, ".work", "x_preview.jpg.png"), "модель");
-  remote.preview(dir, ".work/x_preview.jpg.png", "x_preview.jpg", "#F4F8F9");
-  assert.equal(readFileSync(join(dir, "x_preview.jpg"), "utf8"), "jpg:модель");
+const okAnswer = JSON.stringify({
+  ok: true,
+  results: { "run.sh": { rc: 0, out: "", seconds: 1 } },
 });
 
-test("callRemote: хост выключен (ssh 255) — включить и повторить один раз", () => {
-  const calls: number[] = [];
+test("callRemote: хост выключен или гаснет (код 255) — включить и повторить один раз", () => {
+  let calls = 0;
   let ups = 0;
-  const t: Transport = () => {
-    calls.push(1);
-    return calls.length === 1
+  const t: Transport = () =>
+    ++calls === 1
       ? { rc: 255, out: "", err: "Connection timed out" }
-      : { rc: 0, out: JSON.stringify({ ok: true, data: "" }), err: "" };
-  };
-  callRemote(t, { v: V, op: "scheme", file: "a.jpg", mermaid: "", theme }, () => ups++);
-  assert.equal(ups, 1);
-  assert.equal(calls.length, 2);
+      : { rc: 0, out: okAnswer, err: "" };
+  callRemote(t, "{}", () => ups++);
+  assert.deepEqual([ups, calls], [1, 2]);
 });
 
-test("callRemote: ошибка шага и сбой ssh — исключение с причиной", () => {
-  const req: Request = { v: V, op: "scheme", file: "a.jpg", mermaid: "", theme };
-  assert.throws(
+test("callRemote: ошибка стенда, сбой ssh и мусор — исключение с причиной; занятый стенд отличается", () => {
+  const says =
+    (out: string, rc = 0, err = "") =>
     () =>
-      callRemote(
-        () => ({ rc: 0, out: JSON.stringify({ ok: false, error: "mmdc упал" }), err: "" }),
-        req,
-      ),
-    /mmdc упал/,
-  );
+      callRemote(() => ({ rc, out, err }), "{}");
+  assert.throws(says('{"ok":false,"error":"Docker не поднялся"}'), /Docker не поднялся/);
+  assert.throws(says("", 255, "no route"), /код 255: no route/);
+  assert.throws(says("<html>"), /не JSON/);
+  assert.throws(says("null"), /без результата/);
+  assert.throws(says('{"ok":false,"error":"стенд занят","busy":true}'), StandBusy);
   assert.throws(
-    () => callRemote(() => ({ rc: 255, out: "", err: "no route" }), req),
-    /код 255: no route/,
+    says('{"ok":false,"error":"упал"}'),
+    (e: unknown) => e instanceof Error && !(e instanceof StandBusy),
   );
-  assert.throws(() => callRemote(() => ({ rc: 0, out: "<html>", err: "" }), req), /не JSON/);
 });
 
 test("ответ стенда — чужие данные: лишние имена и не те типы не проходят", () => {
@@ -158,9 +130,14 @@ test("ответ стенда — чужие данные: лишние имен
   });
 });
 
-test("сокет: большой запрос и ответ доходят целиком", async () => {
+test("standFromEnv: без SAT_STAND_HOST локально, с ним только по ssh", () => {
+  assert.equal(standFromEnv({}), undefined);
+  assert.equal(typeof standFromEnv({ SAT_STAND_HOST: "progon" }), "function");
+});
+
+test("client.mjs: большой запрос и ответ проходят через сокет целиком, нет сокета — код 1", async () => {
   const path = join(base(), "stand.sock");
-  // Сервер отдельным процессом: клиент синхронный и занял бы цикл событий теста.
+  // Сервер отдельным процессом: клиент ниже синхронный и занял бы цикл событий теста.
   const server = spawn(
     process.execPath,
     [
@@ -174,42 +151,91 @@ test("сокет: большой запрос и ответ доходят це�
     ],
     { stdio: ["ignore", "pipe", "inherit"] },
   );
+  const client = (socket: string, input: string) =>
+    spawnSync(process.execPath, [join("ops", "stand", "client.mjs"), socket], {
+      input,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    });
   try {
     await new Promise((up) => server.stdout.once("data", up));
-    const input = "ы".repeat(3_000_000);
-    const r = socketTransport(path)(input);
-    assert.equal(r.rc, 0, r.err);
-    assert.equal(r.out, "Ы".repeat(3_000_000));
+    assert.equal(client(path, "ы".repeat(3_000_000)).stdout, "Ы".repeat(3_000_000));
   } finally {
     server.kill();
   }
-  const gone = socketTransport(join(base(), "нет.sock"))("{}");
-  assert.notEqual(gone.rc, 0);
-  assert.match(gone.err, /ENOENT/);
+  const gone = client(join(base(), "нет.sock"), "{}");
+  assert.equal(gone.status, 1);
+  assert.match(gone.stderr, /ENOENT/);
 });
 
-test("standFromEnv: по умолчанию локально; сокет недоступен — ошибка, а не запуск от пользователя сайта", () => {
-  assert.equal(standFromEnv(V, {}), undefined);
-  const socket = join(base(), "нет.sock");
-  const stand = standFromEnv(V, { SAT_STAND_SOCKET: socket })!;
-  const mark = join(base(), "ran");
-  assert.throws(
-    () => stand("sat-kafka-1", new Map([["run.sh", `touch ${mark}`]]), ["run.sh"], ""),
-    /ENOENT/,
-  );
-  assert.equal(existsSync(mark), false);
-  const both = standFromEnv(V, { SAT_STAND_SOCKET: socket, SAT_STAND_HOST: "progon" })!;
-  assert.throws(() => both("sat-kafka-1", new Map(), [], ""), /нужен один/); // падает шаг стенда, а не весь такт
+test("sat-remote.sh: гаснущий хост отвечает 255, ping не трогает стенд", () => {
+  const mark = join(base(), "stopping");
+  const run = (env: NodeJS.ProcessEnv) =>
+    spawnSync("bash", [join("ops", "sat-remote.sh")], {
+      input: "",
+      encoding: "utf8",
+      env: { ...process.env, SAT_STOPPING: mark, ...env },
+    });
+  assert.equal(run({ SSH_ORIGINAL_COMMAND: "ping" }).status, 0);
+  assert.equal(run({ SSH_ORIGINAL_COMMAND: "run" }).status, 1); // сокета на этой машине нет
+  writeFileSync(mark, "");
+  assert.equal(run({ SSH_ORIGINAL_COMMAND: "ping" }).status, 255);
+  assert.equal(run({ SSH_ORIGINAL_COMMAND: "run" }).status, 255);
 });
 
-test("пределы времени вложены: прогон < юнит стенда < клиент", () => {
+test("progon-up.sh: ждёт остановки, включает, ждёт ssh; без прав AWS отказывает сразу", () => {
+  const up = (states: string[], start = 0) => {
+    const dir = base();
+    writeFileSync(join(dir, "states"), states.join("\n") + "\n");
+    const bin = (name: string, body: string) => {
+      writeFileSync(join(dir, name), `#!/usr/bin/env bash\n${body}\n`);
+      chmodSync(join(dir, name), 0o755);
+    };
+    // Состояния по одному на вызов, последнее повторяется.
+    bin(
+      "aws",
+      `cd "${dir}"; echo "$2" >>calls
+if [ "$2" = start-instances ]; then exit ${start}; fi
+s=$(head -1 states); [ "$(wc -l <states)" = 1 ] || sed -i 1d states
+[ "$s" != deny ] || exit 254; echo "$s"`,
+    );
+    bin("ssh", `echo ssh >>"${dir}/calls"`);
+    const r = spawnSync("bash", [join("ops", "progon-up.sh")], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${dir}:${process.env.PATH}`,
+        PROGON_ID: "i-1",
+        SAT_STAND_HOST: "progon",
+        PROGON_UP_PAUSE: "0",
+        PROGON_UP_TIMEOUT: "20",
+      },
+    });
+    const calls = existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8") : "";
+    return {
+      rc: r.status,
+      starts: calls.split("start-instances").length - 1,
+      ssh: /ssh/.test(calls),
+    };
+  };
+  assert.deepEqual(up(["running"]), { rc: 0, starts: 0, ssh: true });
+  assert.deepEqual(up(["stopping", "stopped", "pending", "running"]), {
+    rc: 0,
+    starts: 1,
+    ssh: true,
+  });
+  assert.deepEqual(up(["deny"]), { rc: 1, starts: 0, ssh: false });
+  assert.deepEqual(up(["stopped"], 1), { rc: 1, starts: 1, ssh: false });
+  assert.deepEqual(up(["terminated"]), { rc: 1, starts: 0, ssh: false });
+});
+
+test("пределы времени вложены: очередь и прогон < юнит стенда < клиент", () => {
   const unit = readFileSync(join("ops", "stand", "site-stand@.service"), "utf8");
   const unitMs = Number(/^RuntimeMaxSec=(\d+)min$/m.exec(unit)?.[1]) * 60_000;
   const script = readFileSync(join("ops", "sat-stand.sh"), "utf8");
-  const clean = Number(/^CLEAN_S=(\d+)$/m.exec(script)?.[1]);
-  // До прогона: минута на прошлый вызов, 5 минут на стенд другого сайта, уборка хранилища, 10 с на systemd и минута
-  // на Docker. После: минута на уборку. Сверху минута запаса.
-  const around = (60 + 300 + clean + 10 + 60 + 60 + 60) * 1000;
-  assert.ok(STAND_BUDGET_MS + around < unitMs, `${STAND_BUDGET_MS} и ${unitMs}`);
+  const sec = (name: string) => Number(new RegExp(`^${name}=(\\d+)$`, "m").exec(script)?.[1]);
+  // До прогона: очередь, уборка хранилища, 10 с на systemd и минута на Docker. После: минута на уборку и минута запаса.
+  const around = (sec("WAIT_S") + sec("CLEAN_S") + 10 + 60 + 60 + 60) * 1000;
+  assert.ok(STAND_BUDGET_MS + around < unitMs, `${STAND_BUDGET_MS} + ${around} и ${unitMs}`);
   assert.ok(unitMs < CALL_TIMEOUT_MS);
 });

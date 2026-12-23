@@ -60,9 +60,9 @@ kafka-school.ru, spark-school.ru, python-school.ru — один VDS Timeweb (213
 
 ## 3. Карта файлов на хосте
 
-На auto08 (ADR 0007, 0008) у каждого сайта своё (RUNBOOK сайта §3): `/opt/bds-sat-<site>` (пакет — `node_modules/bds-satellites`),
-`/etc/bds-sat-<site>.env`, `/var/lib/bds-sat-<site>/{state.db,drafts,runs}` (`runs` — прогоны стенда, `SAT_STAND_BASE`). Общий для сайтов —
-только образ Docker `bds-sat-visuals:<версия>` на том же хосте. На progon спутники не ходят. Каталог черновика: `<slug>.html`, `<slug>_meta.md`, картинки
+На auto08 (ADR 0007, 0010) у каждого сайта своё (RUNBOOK сайта §3): `/opt/bds-sat-<site>` (пакет — `node_modules/bds-satellites`),
+`/etc/bds-sat-<site>.env`, `/var/lib/bds-sat-<site>/{state.db,drafts,runs}` (`runs` — прогоны стенда, только без `SAT_STAND_HOST`). Общий для сайтов —
+только образ Docker `bds-sat-visuals:<версия>` на том же хосте. На progon (ADR 0010) только запуск кода статей: `/opt/bds-sat-stand` (общее), `/var/lib/bds-sat-<site>-stand` (образы), вход `bds-sat-<site>`; секретов сайта там нет. Каталог черновика: `<slug>.html`, `<slug>_meta.md`, картинки
 `<slug>_schemeN.jpg`, `<slug>_preview.jpg`, служебное в `.work/` (`research.json`, `run.json`, `gates.json`,
 `media.json`).
 
@@ -130,26 +130,14 @@ auto08 уже стоят этот пакет на всех сайтах и в bd
 деплоится на auto08 по RUNBOOK сайта §6 (`ops/deploy-site.sh`: ff-only, npm install со сборкой, образ визуализации,
 selfcheck, smoke). Откат — прежний тег в `package.json` сайта.
 
-С 2026-12-18 (ADR 0008) стенд и визуализация идут на auto08 локально: в env сайта нет `SAT_STAND_HOST`,
-`deploy-site.sh` сам собирает образ, отдельного деплоя стенда нет. Ниже — прежняя схема ADR 0007, нужна только
-для отката.
-
-Сторона стенда на progon (ADR 0007) деплоится отдельно, `ops/deploy-stand.sh`: без git, deploy key и
-`/etc/bds-sat-<site>.env`. package.json и package-lock.json берутся из клона сайта на auto08, потом `npm ci` и
-образ визуализации. Версия пакета на стенде должна совпасть с auto08, иначе `sat-remote` откажет «нужен деплой».
-С wsa100, после деплоя сайта на auto08, progon включён:
+Код статьи идёт на progon (ADR 0010), раннер приезжает туда с каждым запросом: деплой сайта progon не трогает и не
+включает. Сторону стенда обновляют, только когда изменились `ops/sat-remote.sh`, `ops/sat-stand.sh` или `ops/stand*`
+(признак: «договор стенда …» в `sat.runs.error`). С wsa100, progon включён, из клона пакета после `npm ci`:
 
 ```bash
-S=kafka   # spark, python
-ssh auto08 "sudo tar -C /opt/bds-sat-$S -cf - package.json package-lock.json" \
-  | ssh progon "sudo -u bds-sat-$S -H bash -c 'cd /opt/bds-sat-$S && node_modules/bds-satellites/ops/deploy-stand.sh'"
+ops/deploy-stand.sh kafka      # по одному сайту: spark, python
+ssh progon 'sudo /opt/bds-sat-stand/stand-check.sh kafka'
 ```
-
-Первый раз, пока на стенде пакет без этого скрипта: от пользователя сайта (`sudo -u bds-sat-<site> -H`, не от root,
-иначе следующий деплой упадёт на `cp` в чужие файлы) положить два файла в `/opt/bds-sat-<site>`, затем `npm ci` и
-`node_modules/bds-satellites/ops/build-visuals.sh`. После перехода на progon удаляются `/etc/bds-sat-<site>.env`,
-deploy key `~/.ssh/github-bds-sat-<site>*` (не `authorized_keys`, он нужен `sat-remote`) и `.git`. До этого убрать
-юниты `bds-sat-<site>.service/.timer` с progon: `EnvironmentFile=` без `-`, без env юнит падает.
 
 ## 7. Мониторинг и алерты
 
@@ -231,48 +219,42 @@ SAT_SITE_DIR=../bds-sat-kafka SAT_STATE_DIR=/tmp/sat scripts/sat.mjs collect   #
 Токен и `DISABLE_AUTOUPDATER=1` — в env каждого сайта (§4): обновляется CLI только этой командой, с новой версией.
 `~/.claude` пишется в дом пользователя сайта, это его каталог состояния.
 
-### Стенд от отдельного пользователя (ADR 0009, по умолчанию выключен)
+### Код статей на progon (ADR 0010)
 
-Код статьи запускает `bds-sat-<site>-stand` в своём Docker без прав root. Docker живёт только внутри вызова: systemd
-поднимает юнит на подключение и снимает его вместе с контейнерами. Между вызовами остаются образы и слои
-сборок. Ставит автор на auto08, по одному сайту, после деплоя сайта с пакетом, где есть `ops/stand-setup.sh`:
+Код запускает `bds-sat-<site>-stand` в своём Docker без прав root. Docker живёт только внутри вызова: systemd поднимает юнит
+на подключение и снимает его вместе с контейнерами. Между вызовами остаются образы и слои сборок. Docker, rootlesskit и node
+на progon уже есть, их ставят attestor BigDataSchool и `stand_progon_bootstrap.sh`.
+
+1. auto08, ключ входа и ключ AWS пользователя сайта (права только Start и Describe этого инстанса):
 
 ```sh
-sudo /opt/bds-sat-<site>/node_modules/bds-satellites/ops/stand-setup.sh <site>
-sudo /opt/bds-sat-<site>/node_modules/bds-satellites/ops/stand-check.sh <site>    # все пробы «закрыто», после вызова пусто, код 0
-free -m; df -h /var/lib                                                           # до 6 ГБ памяти на прогон, до 20 ГБ образов на сайт
+sudo -u bds-sat-<site> ssh-keygen -q -t ed25519 -N '' -C 'bds-sat-<site>@auto08' -f /var/lib/bds-sat-<site>/.ssh/progon
+# ~bds-sat-<site>/.ssh/config: Host progon-sat-<site>, HostName, User bds-sat-<site>, IdentityFile, IdentitiesOnly yes
+# known_hosts: ключ хоста progon сверить с тем, что знает wsa100
 ```
 
-Затем `SAT_STAND_SOCKET=/run/bds-sat-<site>-stand.sock` в `/etc/bds-sat-<site>.env` и один такт со стендом. Следующий
-сайт — после недели без ошибок шага `stand`. `stand-check.sh` повторять после обновления Docker или systemd.
+2. wsa100, progon включён: `ops/deploy-stand.sh <site> <файл .pub>`, затем `stand-check.sh <site>` на progon: все пробы
+   «закрыто», после вызова пусто, код 0. Место: `df -h /var/lib`, до 20 ГБ образов на сайт.
+3. auto08, в `/etc/bds-sat-<site>.env` (копия до правки): `SAT_STAND_HOST`, `SAT_STAND_UP`, `PROGON_ID`, `PROGON_REGION`
+   (`deploy/bds-sat.env.example`), затем `ops/selfcheck.sh` и один такт со стендом. Начать с одного сайта.
 
-Откат: убрать `SAT_STAND_SOCKET`, следующий такт пойдёт по ADR 0008. Затем остановить стенд и убедиться, что от него
-ничего не осталось:
+Откат: убрать `SAT_STAND_HOST`, следующий такт запустит код на auto08 (образы скачаются, если удалены). Убрать стенд сайта с
+progon совсем:
 
 ```sh
 sudo systemctl disable --now bds-sat-<site>-stand.socket
 sudo systemctl stop 'bds-sat-<site>-stand@*.service'
 ps -u bds-sat-<site>-stand                                                        # пусто
-```
-
-Стенд этому сайту больше не нужен совсем: убрать образы, юниты и пользователя. Пакеты общие для всех сайтов, их оставить.
-
-```sh
 uid=$(id -u bds-sat-<site>-stand)
-sudo rm -rf /var/lib/bds-sat-<site>-stand "/etc/systemd/system/user-$uid.slice.d"
+sudo rm -rf /var/lib/bds-sat-<site>-stand /var/lib/bds-sat-<site> "/etc/systemd/system/user-$uid.slice.d"
 sudo rm -f /etc/systemd/system/bds-sat-<site>-stand.socket /etc/systemd/system/bds-sat-<site>-stand@.service
 sudo systemctl daemon-reload
-sudo userdel bds-sat-<site>-stand                                                 # вместе с диапазонами subuid и subgid
+sudo userdel bds-sat-<site>-stand && sudo userdel bds-sat-<site>                  # вместе с диапазонами subuid и subgid
 ```
 
-`stand-check.sh` не скачал образ, а с хоста он качается: посмотреть `nameserver` в `/etc/resolv.conf`. Адрес Tailscale
-`100.100.100.100` закрыт стенду вместе со всей сетью. Тогда в `/etc/systemd/system/user-<uid>.slice.d/60-dns.conf` записать
-`[Slice]` и `IPAddressAllow=100.100.100.100`, затем `systemctl daemon-reload` и проверка заново.
-
-Журнал: `journalctl -u 'bds-sat-<site>-stand@*'`. Образы больше 20 ГБ стенд стирает сам перед следующим вызовом;
-внутри вызова предела на диск нет. Общий
-`docker image prune` их не видит. Стенды разных сайтов идут по одному: второй ждёт до 5 минут, потом шаг падает со
-словами «стенд занят другим сайтом», тема ждёт следующего такта.
+Журнал на progon: `journalctl -u 'bds-sat-<site>-stand@*'`. Образы больше 20 ГБ стенд стирает сам перед следующим вызовом;
+внутри вызова предела на диск нет. Общий `docker image prune` их не видит. `stand-check.sh` повторять после обновления
+Docker или systemd.
 
 ## 11. Аварии
 
@@ -290,8 +272,10 @@ sudo userdel bds-sat-<site>-stand                                               
 | превью: «потолок прогона» | расход дошёл до `llm.maxCostPerRunUsd` раньше конца прогона | ничего: следующий прогон начинает с `visuals`, обложка появится и у поста в WP |
 | превью: `delegate failed 'ufraw-batch'` | сырой файл с расширением `.raw` (до v0.1.11) | пакет ≥ v0.1.11; превью догенерирует следующий прогон или `sat visuals <id>` |
 | журнал: `stand <id>: код не прошёл стенд, починки кончились` | после последней правки текста стенд не прошёл, починок было три прогона по `stand.maxFixes`; платных вызовов у темы больше нет, стенд каждый второй такт пробуется снова | сбой окружения чинится сам после ремонта стенда; иначе `sat rework <id>`, при выбранном потолке правок с `--force` |
-| `хост стенда: код 1: connect ENOENT` или `ECONNREFUSED` на `/run/bds-sat-<site>-stand.sock` | сокет стенда не поднят (ADR 0009) | `sudo systemctl start bds-sat-<site>-stand.socket`, затем `stand-check.sh <site>`. Срочно нужен такт: откат из §10 |
-| `хост стенда: стенд занят другим сайтом` | прогон другого сайта дольше 5 минут (ADR 0009) | ничего: следующий такт повторит. Каждый такт подряд: развести расписание сайтов |
+| `хост стенда: код 1: connect ENOENT` или `ECONNREFUSED` на `/run/bds-sat-<site>-stand.sock` | сокет стенда на progon не поднят | на progon `sudo systemctl start bds-sat-<site>-stand.socket`, затем `stand-check.sh <site>`. Срочно нужен такт: откат из §10 |
+| `договор стенда …, в запросе …` | изменились оболочки в `ops/`, progon не обновлён | `ops/deploy-stand.sh <site>` (§6) |
+| `не включился хост стенда: …` | нет прав AWS, или progon включён, а ssh не отвечает | проверить `stand_progon.sh status` с wsa100; включён и молчит: выключить и повторить такт |
+| `stats.stand_waiting` в журнале | на progon дольше 20 минут шёл чужой прогон | ничего: следующий такт повторит. Каждый такт подряд: развести расписание |
 | `run.json` или проверка `code_ran`: «нет блока run.sh», «плохие имена файлов: …» | в черновике нет блока `run.sh` или имя файла негодное (kafka 596, spark 462/520/627, python 1848, ночь 12.12) | ничего: тема сама идёт в правку, которая добавляет `run.sh`; не вышло за `gates.maxRevisionsTotal` правок, снимается (`stats.dropped`). До этой версии стояла молча |
 | `stats.author_edited` в журнале | пост в WP правил человек (или снял с расписания, отправил в корзину), конвейер его больше не обновляет | ничего, если правки нужны; правок не было или вернуть версию конвейера (правки пропадут, останутся в ревизиях WP) — `sat publish <id> --force`. Пост в корзине: `sat rework <id> --force` создаст новый |
 | `run.json` warning «из run.sh убран запуск X» | `run.sh` звал файл, у которого есть своё место вывода; раньше файл шёл дважды и данные удваивались (kafka 659: 26 → 52) | ничего: с v0.1.64 раннер убирает такую строку, файл идёт один раз после `run.sh`; правило — `style/sat-delta.md`, «Код и стенд» |

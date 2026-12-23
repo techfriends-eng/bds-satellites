@@ -1,23 +1,14 @@
 #!/usr/bin/env bash
-# С ADR 0008 (2026-12-18) спутники это не используют: стенд и картинки идут на auto08 локально. Файл оставлен
-# в пакете для отката на схему ADR 0007.
-# Сторона progon для стенда и картинок (ADR 0007). Принудительная команда ключа сайта в
-# ~bds-sat-<site>/.ssh/authorized_keys на progon:
-#   command="/opt/bds-sat-<site>/node_modules/bds-satellites/ops/sat-remote.sh",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA... bds-sat-<site>@auto08
-# Запрос — JSON в stdin, ответ — JSON в stdout (src/lib/remote/remote.ts). SSH_ORIGINAL_COMMAND не исполняется.
-# Сторож простоя progon считает занятостью саму ssh-сессию (sshd: bds-sat-<site>@notty), lock не нужен.
+# Вход сайта на progon (ADR 0010). Принудительная команда ключа bds-sat-<site>@auto08 в authorized_keys пользователя
+# bds-sat-<site>, ставит ops/stand-setup.sh. Пользователь сам ничего не запускает: ни Docker, ни секретов у него нет,
+# запрос уходит в сокет стенда. SSH_ORIGINAL_COMMAND не исполняется, различается только слово ping (ops/progon-up.sh).
+# Сторож простоя progon считает занятостью саму ssh-сессию.
 set -euo pipefail
-PKG="$(cd "$(dirname "$0")/.." && pwd)"
-export SAT_STAND_BASE="${SAT_STAND_BASE:-/var/lib/$(id -un)/stand}"
-
-# Память: чужие контейнеры с лимитами больше 6 ГБ — отказ, тема пойдёт следующим тактом (раньше это ждал run-site.sh).
-total=0
-for id in $(docker ps -q); do
-  mem=$(docker inspect -f '{{.HostConfig.Memory}}' "$id")
-  total=$((total + mem / 1048576))
-done
-if [ "$total" -gt 6144 ]; then
-  printf '{"ok":false,"error":"память: чужие контейнеры %s МБ > 6144, ждёт следующий такт"}' "$total"
-  exit 0
+here="$(cd "$(dirname "$0")" && pwd)"
+# Хост гаснет, а ssh ещё отвечает: тот же код, что у недоступного хоста, клиент включит его заново.
+if [ -e "${SAT_STOPPING:-/run/progon-idle.stopping}" ]; then
+  echo "progon выключается" >&2
+  exit 255
 fi
-exec node --no-warnings=ExperimentalWarning "$PKG/dist/cli.js" remote
+[ "${SSH_ORIGINAL_COMMAND:-}" != ping ] || { echo "стенд отвечает"; exit 0; }
+exec node "$here/stand/client.mjs" "/run/$(id -un)-stand.sock"

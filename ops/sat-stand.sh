@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
-# Стенд от отдельного пользователя (ADR 0009). Запускает systemd на подключение к /run/bds-sat-<site>-stand.sock
-# (ops/stand/, ставит ops/stand-setup.sh): запрос — JSON в stdin, ответ — JSON в stdout, протокол src/lib/remote/remote.ts.
+# Стенд на progon от отдельного пользователя (ADR 0010). Запускает systemd на подключение к /run/bds-sat-<site>-stand.sock
+# (ops/stand/, ставит ops/stand-setup.sh): запрос — JSON в stdin, ответ — JSON в stdout, договор src/lib/remote/remote.ts.
 # Поднимает свой rootless Docker на время вызова. Между вызовами остаются только образы.
 set -euo pipefail
-PKG="$(cd "$(dirname "$0")/.." && pwd)"
+here="$(cd "$(dirname "$0")" && pwd)"
 DISK_MAX_MB=20480
 CLEAN_S=180
+# Сколько ждать чужой прогон. Вместе с самим прогоном и уборкой меньше RuntimeMaxSec юнита.
+WAIT_S=1200
+ATTEST_LOCK=/run/bds-sat-attest/run.lock
 # Запрос дочитывается, иначе клиент вместо причины видит обрыв соединения.
-refuse() { cat >/dev/null; printf '{"ok":false,"error":"%s"}' "$1"; exit 0; }
+refuse() { cat >/dev/null; printf '{"ok":false,"error":"%s"%s}' "$1" "${2:-}"; exit 0; }
+# Занятый стенд — не сбой: тема ждёт следующего такта без тревоги.
+busy() { refuse "$1" ',"busy":true'; }
 
 # Чужой пользователь или лишняя группа (docker, группа сайта) вернули бы коду статьи секреты: лучше не запускать ничего.
 me=$(id -un)
@@ -18,17 +23,15 @@ data="$STATE_DIRECTORY/docker"
 mkdir -p /tmp/home /tmp/runs
 export HOME=/tmp/home XDG_RUNTIME_DIR="$RUNTIME_DIRECTORY" DOCKER_HOST="unix://$RUNTIME_DIRECTORY/docker.sock" \
   SAT_STAND_BASE=/tmp/runs
-# Замок на самом каталоге: файл внутри него код статьи мог бы подменить и повесить следующий вызов.
-exec 9<"$STATE_DIRECTORY"
-flock -w 60 9 || refuse "прошлый вызов стенда ещё убирается"
-
-# Стенды сайтов идут по одному: 6 ГБ на срезе рассчитаны на один. Порядок по номеру cgroup, он растёт с каждым юнитом.
-own=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)
-own=${own%/init.scope}
-older() { find /sys/fs/cgroup/user.slice -mindepth 2 -maxdepth 2 -name 'bds-sat-*-stand@*.service' -printf '%i\n' 2>/dev/null |
-  awk -v own="$(stat -c %i "$own")" '$1 < own { n = 1 } END { exit !n }'; }
-for _ in $(seq 60); do older || break; sleep 5; done
-older && refuse "стенд занят другим сайтом"
+# Один прогон на весь progon. Замок тот же, что держит attestor статей BigDataSchool на время задания: стороны ждут
+# друг друга, а сайты между собой. Attestor открывает файл сам, здесь хватает чтения.
+exec 9<"$ATTEST_LOCK" || refuse "нет замка $ATTEST_LOCK, нужен ops/stand-setup.sh"
+flock -w "$WAIT_S" 9 || busy "стенд занят другим прогоном"
+# Прогон BigDataSchool по ssh замка не берёт, его видно по контейнерам: своих сейчас ещё нет.
+while pgrep -x containerd-shim >/dev/null; do
+  [ "$SECONDS" -lt "$WAIT_S" ] || busy "на progon работают чужие контейнеры"
+  sleep 10
+done
 
 # Каталог писал код прошлой статьи. Остаётся только хранилище образов: контейнеры с --restart, swarm и плагины поднялись бы
 # вместе с Docker, а посторонние файлы копились бы мимо предела.
@@ -57,7 +60,7 @@ done
 docker version >/dev/null 2>&1 || refuse "Docker стенда не поднялся, причина в журнале юнита"
 
 # cat с обеих сторон: сокет для node неблокирующий, длинный ответ обрывался бы на выходе процесса.
-cat | setpriv --no-new-privs node --no-warnings=ExperimentalWarning "$PKG/dist/cli.js" remote 9>&- | cat
+cat | setpriv --no-new-privs node "$here/stand/boot.mjs" 9>&- | cat
 
 # Всё живое снимет systemd вместе с юнитом; здесь освобождается место на диске.
 timeout 60 bash -c 'docker ps -aq | xargs -r docker rm -fv; docker volume prune -af; docker network prune -f' >&2 </dev/null 9>&- || true

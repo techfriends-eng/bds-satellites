@@ -63,16 +63,8 @@ import { parse } from "yaml";
 import { brandPreviewPrompt } from "./brand/brand.ts";
 import { brandYaml, checkBrand, fetchSiteColors, suggestBrand } from "./brand/homepage.ts";
 import { generatePreview, parseVisuals, PreviewFailed } from "@techfriends-eng/toolkit/visuals";
-import { forgetSchemes } from "./visuals/render.ts";
-import {
-  localVisuals,
-  standFromEnv,
-  remoteVisuals,
-  serveMain,
-  shellUp,
-  sshTransport,
-  type Visuals,
-} from "./remote/remote.ts";
+import { forgetSchemes, localVisuals, type Visuals } from "./visuals/render.ts";
+import { StandBusy, standFromEnv } from "./remote/remote.ts";
 
 /**
  * Конвейер сайта целиком и по шагам. Пути — из окружения юнита (deploy/bds-sat-<site>.env.example):
@@ -442,9 +434,16 @@ export async function trashRejected(
   return { trashed, denied };
 }
 
-function errorOf(ctx: Ctx, step: string, id: number, err: unknown): void {
+export function errorOf(
+  ctx: { journal: { stats: Record<string, unknown> } },
+  step: string,
+  id: number,
+  err: unknown,
+): void {
   if (err instanceof BudgetExceeded) throw err;
-  const list = (ctx.journal.stats.errors ??= []) as string[];
+  // Стенд занят чужим прогоном: не сбой, тема в том же статусе пойдёт следующим тактом.
+  const key = err instanceof StandBusy ? "stand_waiting" : "errors";
+  const list = (ctx.journal.stats[key] ??= []) as string[];
   const line = `${step} ${id}: ${(err as Error).message}`.slice(0, 300);
   if (!list.includes(line)) list.push(line); // visuals идёт дважды, сломанная схема — одна ошибка
 }
@@ -1022,7 +1021,6 @@ async function brandCheck(): Promise<number> {
 export async function main(argv: string[]): Promise<number> {
   const [command = "run", ...rest] = argv;
   // Сторона хоста стенда (ADR 0007, ops/sat-remote.sh): без конфига сайта, состояния и секретов.
-  if (command === "remote") return serveMain(VERSION);
   if (command === "brand-suggest") return brandSuggest(rest);
   if (command === "brand-check") return brandCheck();
   if (command === "mode") {
@@ -1152,10 +1150,6 @@ export async function main(argv: string[]): Promise<number> {
     (TIMER_COMMANDS as readonly string[]).includes(command) ? weekSpent(db, week) : null,
     command,
   );
-  // ADR 0007: стенд и картинки на progon по ssh. Без SAT_STAND_HOST — локально, как раньше.
-  // ADR 0009: SAT_STAND_SOCKET — только стенд, от отдельного пользователя этого хоста.
-  const standHost = process.env.SAT_STAND_HOST;
-  const standUp = shellUp(process.env.SAT_STAND_UP);
   const ctx: Ctx = {
     db,
     cfg,
@@ -1168,11 +1162,9 @@ export async function main(argv: string[]): Promise<number> {
     draftsDir: join(stateDir, "drafts"),
     manualDir: join(stateDir, "source-text"),
     previewFailed: new Set(),
-    visuals: standHost
-      ? remoteVisuals(VERSION, sshTransport(standHost), standUp)
-      : localVisuals(`bds-sat-visuals:${VERSION}`, localUid()),
+    visuals: localVisuals(`bds-sat-visuals:${VERSION}`, localUid()),
     gateDeps: {
-      stand: standFromEnv(VERSION),
+      stand: standFromEnv(), // код статьи на progon (ADR 0010), картинки всегда здесь
       db,
       cfg,
       llm,

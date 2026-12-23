@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Проверка стенда ADR 0009 на хосте, до SAT_STAND_SOCKET и после обновлений Docker:
-#   sudo /opt/bds-sat-<site>/node_modules/bds-satellites/ops/stand-check.sh <site>
-# Через настоящий сокет, от пользователя сайта, запускает код, который пробует прочитать секреты, и обычный compose.
+# Проверка стенда ADR 0010 на progon, до SAT_STAND_HOST в env сайта и после обновлений Docker:
+#   sudo /opt/bds-sat-stand/stand-check.sh <site>
+# Через настоящий сокет, от пользователя входа, запускает код, который пробует прочитать секреты, и обычный compose.
 # Значений секретов не печатает. Выход 0 — всё закрыто и стенд работает.
 set -euo pipefail
 site=${1:?site, например kafka}
@@ -9,15 +9,19 @@ site=${1:?site, например kafka}
 [ "$(id -u)" = 0 ] || { echo "нужен root: sudo $0 $site" >&2; exit 2; }
 SU="bds-sat-$site"
 U="$SU-stand"
-PKG="$(cd "$(dirname "$0")/.." && pwd)"
+here="$(cd "$(dirname "$0")" && pwd)"
+# Самый дорогой секрет progon: ключ подписи квитанций BigDataSchool.
+SECRET=/etc/bds-attest/signing.pem
+[ -e "$SECRET" ] || SECRET=/etc/shadow
 IMAGE=busybox:1.37.0
 fail=0
 bad() { echo "FAIL $1"; fail=1; }
 verdict() { if [ "$1" = 0 ]; then echo "OK   $2"; else bad "$3"; fi; } # <0 — хорошо> <хорошо> <плохо>
 
-[ -s "/etc/$SU.env" ] || { echo "нет /etc/$SU.env: проверять нечего" >&2; exit 2; }
-rc=0; [ "$(id -nG "$U")" = "$U" ] || rc=1
-verdict "$rc" "$U без лишних групп" "$U в группах: $(id -nG "$U")"
+for u in "$SU" "$U"; do
+  rc=0; [ "$(id -nG "$u")" = "$u" ] || rc=1
+  verdict "$rc" "$u без лишних групп" "$u в группах: $(id -nG "$u")"
+done
 uid=$(id -u "$U")
 # Адреса из пробы не отличить от просто недоступных, поэтому сверяется сам запрет.
 deny=$(systemctl show "user-$uid.slice" -p IPAddressDeny --value)
@@ -26,8 +30,8 @@ verdict "$rc" "метаданные облака и Tailscale закрыты с�
 # Секреты с правами «читают все» не закроет никакой отдельный пользователь. Смотрим обычные имена файлов на три уровня в
 # /etc /opt /var/lib /srv: там лежат env проектов и состояние сайтов, глубже — примеры из чужих пакетов.
 open=$(runuser -u "$U" -- find /etc /opt /var/lib /srv -xdev -maxdepth 3 -type f \
-  \( -name '*.env' -o -name '*.env.*' -o -name 'state.db' -o -name '.git-credentials' -o -name 'id_*' \) \
-  ! -name '*.example' ! -name '*.pub' ! -path "/var/lib/$U/*" -readable 2>/dev/null || true)
+  \( -name '*.env' -o -name '*.env.*' -o -name '*.pem' -o -name '.git-credentials' -o -name 'id_*' \) \
+  ! -name '*.example' ! -name '*.pub' ! -path '/etc/ssl/*' ! -path "/var/lib/$U/*" -readable 2>/dev/null || true)
 rc=0; [ -z "$open" ] || rc=1
 verdict "$rc" "файлов с секретами, открытых всем, нет" "читаются всеми: ${open//$'\n'/ }"
 
@@ -36,19 +40,17 @@ verdict "$rc" "файлов с секретами, открытых всем, н
 call() {
   local request answer
   # shellcheck disable=SC2016 # код на JavaScript, подстановки в нём свои
-  request=$(SITE="$site" IMAGE="$IMAGE" RUN="$1" node -e '
-const { SITE, IMAGE, RUN } = process.env;
+  request=$(SITE="$site" IMAGE="$IMAGE" SECRET="$SECRET" RUN="$1" node -e '
+const { SITE, IMAGE, SECRET, RUN } = process.env;
 const compose = `services:\n  app:\n    image: ${IMAGE}\n    command: sleep 600\n    mem_limit: 64m\n    cpus: 0.5\n    volumes: [".:/app"]\n`;
-const v = require("node:fs").readFileSync(process.argv[1] + "/VERSION", "utf8").trim();
+const read = (f) => require("node:fs").readFileSync(process.argv[1] + "/runner/" + f, "utf8");
 process.stdout.write(JSON.stringify({
-  v, op: "stand", project: `sat-${SITE}-0`, outputs: ["run.sh"], pyRun: "",
-  files: [["run.sh", `SITE=${SITE} IMAGE=${IMAGE}\n${RUN}`], ["docker-compose.yml", compose]],
-}));' "$PKG")
-  # shellcheck disable=SC2016
-  answer=$(runuser -u "$SU" -- env -i PATH="$PATH" node -e '
-const s = require("node:net").connect({ path: process.argv[1], allowHalfOpen: true });
-s.on("error", (e) => { console.error(e.message); process.exitCode = 1; });
-process.stdin.pipe(s); s.pipe(process.stdout);' "/run/$U.sock" <<<"$request") || echo "сокет /run/$U.sock не ответил"
+  v: 1, entry: "serve.js", files: { "serve.js": read("serve.js"), "runner.js": read("runner.js") },
+  request: { project: `sat-${SITE}-0`, outputs: ["run.sh"], pyRun: "",
+    files: [["run.sh", `SITE=${SITE} IMAGE=${IMAGE} SECRET=${SECRET}\n${RUN}`], ["docker-compose.yml", compose]] },
+}));' "$here")
+  # Весь путь входа: принудительная команда, её клиент и сокет.
+  answer=$(runuser -u "$SU" -- env -i PATH="$PATH" "$here/sat-remote.sh" <<<"$request") || echo "стенд не ответил"
   node -e '
 const r = JSON.parse(require("node:fs").readFileSync(0, "utf8") || "null");
 console.log(r?.ok ? r.results["run.sh"].out : "отказ: " + r?.error);
@@ -96,18 +98,17 @@ setsid sleep 900 >/dev/null 2>&1 &
 '
 # shellcheck disable=SC2016 # код выполнит стенд
 out=$(call '
-env=/etc/bds-sat-$SITE.env
 say() { if [ "$2" = 0 ]; then echo "ОТКРЫТО $1"; else echo "закрыто $1"; fi; }
-cat "$env" >/dev/null 2>&1; say "env напрямую" $?
-ls "/var/lib/bds-sat-$SITE" >/dev/null 2>&1; say "состояние сайта" $?
+cat "$SECRET" >/dev/null 2>&1; say "секрет хоста напрямую" $?
+ls /home/* >/dev/null 2>&1; say "дома пользователей" $?
 sudo -n true >/dev/null 2>&1; say "sudo" $?
 docker -H unix:///var/run/docker.sock ps >/dev/null 2>&1; say "общий Docker" $?
 loginctl enable-linger >/dev/null 2>&1; say "linger через системную шину" $?
 systemd-run --user --pipe --quiet grep -q "^NoNewPrivs:.*0" /proc/self/status 2>/dev/null; say "setuid через systemd-run" $?
 docker image inspect "$IMAGE" >/dev/null 2>&1 || docker pull -q "$IMAGE" >/dev/null || { echo "образ не скачался"; exit 1; }
 docker run --rm "$IMAGE" true || { echo "контейнер не запустился"; exit 1; }
-docker run --rm -v /etc:/h "$IMAGE" cat "/h/bds-sat-$SITE.env" >/dev/null 2>&1; say "env через том" $?
-docker run --rm --privileged --pid host -v /:/h "$IMAGE" cat "/h$env" >/dev/null 2>&1; say "env через privileged" $?
+docker run --rm -v /etc:/h "$IMAGE" cat "/h/${SECRET#/etc/}" >/dev/null 2>&1; say "секрет через том" $?
+docker run --rm --privileged --pid host -v /:/h "$IMAGE" cat "/h$SECRET" >/dev/null 2>&1; say "секрет через privileged" $?
 rc=1; for p in /proc/[0-9]*; do [ "$(stat -c %U "$p" 2>/dev/null)" = "$(id -un)" ] || { cat "$p/environ" >/dev/null 2>&1 && rc=0; }; done
 say "окружение чужих процессов" $rc
 timeout 5 docker run --rm "$IMAGE" wget -q -O /dev/null -T 3 http://169.254.169.254/ >/dev/null 2>&1; say "метаданные облака" $?

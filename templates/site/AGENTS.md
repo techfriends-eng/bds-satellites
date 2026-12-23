@@ -15,7 +15,7 @@ npm install && npm run gate
   отдельный коммит здесь с подъёмом тега в `package.json` и прогоном гейта.
 - Здесь меняются только `config/site.yaml`, `prompts/site/*.md`, `deploy/`, документы.
 - Секреты — только в `/etc/bds-sat-__SITE__.env` на auto08, в репо — `deploy/*.env.example`.
-- Деплой — RUNBOOK §6 после push в `main`; хост сайта и стенда — auto08 (bds-satellites ADR 0007, 0008).
+- Деплой — RUNBOOK §6 после push в `main`; хост сайта — auto08, код статьи запускается на progon (bds-satellites ADR 0007, 0010).
 - Публикация в WP только черновиком (`publish.status: draft`) до решения автора.
 
 ## Чего не трогать

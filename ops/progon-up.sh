@@ -1,24 +1,46 @@
 #!/usr/bin/env bash
-# С ADR 0008 (2026-12-18) спутники это не используют: стенд и картинки идут на auto08 локально. Файл оставлен
-# в пакете для отката на схему ADR 0007.
-# Включить хост стенда (ADR 0007), вызывает конвейер на auto08 через SAT_STAND_UP, когда ssh до progon не отвечает.
-# Как bds-wiki-articles/stand_progon.sh up: AWS start-instances, ожидание running и ssh. Выключает сторож простоя progon.
+# Включить progon (ADR 0010). Зовёт конвейер на auto08 через SAT_STAND_UP, когда стенд ответил кодом 255: хост выключен
+# или гаснет. Логика та же, что у bds-wiki-articles/stand_progon.sh up. Выключает progon его сторож простоя.
 # Окружение (/etc/bds-sat-<site>.env): PROGON_ID, PROGON_REGION (eu-north-1), SAT_STAND_HOST (алиас ssh).
 # Ключ AWS — профиль пользователя сайта, права только ec2:StartInstances и ec2:DescribeInstances на этот инстанс.
 set -euo pipefail
 : "${PROGON_ID:?нет PROGON_ID}" "${SAT_STAND_HOST:?нет SAT_STAND_HOST}"
-REGION=${PROGON_REGION:-eu-north-1}
+region=${PROGON_REGION:-eu-north-1}
+# Меньше 10 минут, после которых конвейер убивает скрипт (shellUp).
+limit=${PROGON_UP_TIMEOUT:-510} pause=${PROGON_UP_PAUSE:-5}
 command -v aws >/dev/null || { echo "нет AWS CLI" >&2; exit 2; }
-state=$(aws ec2 describe-instances --region "$REGION" --instance-ids "$PROGON_ID" \
-  --query 'Reservations[0].Instances[0].State.Name' --output text)
-# stopping: start отклоняется, пока инстанс не встал.
-[ "$state" = stopping ] && aws ec2 wait instance-stopped --region "$REGION" --instance-ids "$PROGON_ID"
-[ "$state" = running ] || aws ec2 start-instances --region "$REGION" --instance-ids "$PROGON_ID" >/dev/null
-aws ec2 wait instance-running --region "$REGION" --instance-ids "$PROGON_ID"
-# running ещё не значит, что sshd поднялся. Ключ с command=: sat-remote на пустой запрос отвечает JSON и кодом 0.
-for _ in $(seq 40); do
-  ssh -o ConnectTimeout=5 -o BatchMode=yes "$SAT_STAND_HOST" sat-remote </dev/null >/dev/null 2>&1 && { echo "progon готов"; exit 0; }
-  sleep 5
+
+ec2() { timeout -k 5 60 aws ec2 "$@" --region "$region" --instance-ids "$PROGON_ID"; }
+state() { ec2 describe-instances --query 'Reservations[0].Instances[0].State.Name' --output text; }
+
+# Состояние читается заново на каждом шаге: на гаснущем хосте ssh ещё отвечает, а start на stopping AWS отклоняет.
+known=0 fails=0 st=''
+while [ "$SECONDS" -lt "$limit" ]; do
+  if ! st=$(state); then
+    fails=$((fails + 1))
+    # Ни разу не прочитано (нет прав, нет сети) — отказ сразу; короткий сбой потом терпим до срока.
+    [ "$known" = 1 ] || [ "$fails" -lt 3 ] || { echo "состояние progon не читается (AWS)" >&2; exit 1; }
+    sleep "$pause"
+    continue
+  fi
+  known=1
+  case $st in
+    running)
+      # running ещё не значит, что sshd поднялся. На гаснущем хосте sat-remote.sh отвечает 255.
+      if timeout -k 5 20 ssh -n -o ConnectTimeout=5 -o BatchMode=yes "$SAT_STAND_HOST" ping >/dev/null 2>&1; then
+        echo "progon готов"
+        exit 0
+      fi ;;
+    stopped)
+      # Отказ start не конец: хост мог включить кто-то другой. Настоящая ошибка повторится на том же состоянии.
+      if ! ec2 start-instances >/dev/null; then
+        st=$(state) || st=''
+        [ "$st" != stopped ] || { echo "AWS не включил progon" >&2; exit 1; }
+      fi ;;
+    pending | stopping) ;;
+    *) echo "progon в состоянии «$st», включить нельзя" >&2; exit 1 ;;
+  esac
+  sleep "$pause"
 done
-echo "progon запущен, но ssh не отвечает" >&2
+echo "progon не готов за $limit с, состояние ${st:-неизвестно}; если он включён и ssh не отвечает, проверить его и выключить" >&2
 exit 1

@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  dockerCli,
   dockerRunner,
   finalizePreview as finalizeWith,
   renderScheme as renderWith,
@@ -71,4 +72,19 @@ export function forgetSchemes(dir: string): string[] {
     );
   }
   return gone;
+}
+
+/** Картинки в каталоге темы: схема из Mermaid и превью из файла модели (относительно dir). */
+export type Visuals = {
+  scheme(dir: string, file: string, mermaid: string, theme: SchemeTheme): void;
+  preview(dir: string, raw: string, file: string, background: string): void;
+};
+
+export function localVisuals(image: string, uid: string): Visuals {
+  return {
+    scheme: (dir, file, mermaid, theme) =>
+      renderScheme(dockerCli, image, dir, uid, file, mermaid, theme),
+    preview: (dir, raw, file, background) =>
+      finalizePreview(dockerCli, image, dir, uid, raw, file, background),
+  };
 }

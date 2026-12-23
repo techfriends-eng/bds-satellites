@@ -1,4 +1,4 @@
-# ADR 0009. Один вызов шага stand: код статьи и его Docker от bds-sat-__SITE__-stand, без окружения и групп сайта.
+# ADR 0010. Один вызов шага stand: код статьи и его Docker от bds-sat-__SITE__-stand.
 # Docker живёт только внутри вызова и в cgroup этого юнита: systemd снимает его вместе с контейнерами при любом конце.
 [Unit]
 Description=bds-sat-__SITE__: прогон кода статьи
@@ -8,12 +8,12 @@ User=bds-sat-__SITE__-stand
 Group=bds-sat-__SITE__-stand
 # Именно этот срез: по нему rootless Docker узнаёт, какие лимиты ему доступны.
 Slice=user-__UID__.slice
-ExecStart=/opt/bds-sat-__SITE__/node_modules/bds-satellites/ops/sat-stand.sh
+ExecStart=/opt/bds-sat-stand/sat-stand.sh
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
-# Больше предела самого прогона (STAND_BUDGET_MS), меньше предела клиента (CALL_TIMEOUT_MS): src/lib/remote/remote.ts.
-RuntimeMaxSec=55min
+# Очередь (WAIT_S) + уборка + прогон (STAND_BUDGET_MS) + запас. Меньше предела клиента (CALL_TIMEOUT_MS в src/lib/remote/remote.ts).
+RuntimeMaxSec=70min
 KillMode=control-group
 TimeoutStopSec=20
 # Как у user@.service: внутри свой экземпляр systemd, он раздаёт контейнерам лимиты cpu и памяти из compose.
@@ -32,4 +32,4 @@ ProtectSystem=strict
 # ProtectProc здесь нельзя: из своего пространства пользователей runc перестаёт видеть systemd стенда, и контейнеры с
 # лимитами не стартуют. Окружение чужих процессов закрыто и так, uid другой.
 # Через системную шину код включил бы себе linger и пережил вызов.
-InaccessiblePaths=-/home -/run/dbus -/run/systemd/private -/run/user
+InaccessiblePaths=-/home -/etc/bds-attest -/srv/bds-attest -/run/dbus -/run/systemd/private -/run/user
