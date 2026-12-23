@@ -273,6 +273,8 @@ export async function writeDraft(deps: DraftDeps, row: Candidate): Promise<strin
     throw err;
   }
   const { article, meta: metaMd } = splitAnswer(answer);
+  // Каталог мог остаться от прежнего черновика (sat adopt): его прогон к новому коду не относится.
+  rmSync(join(paths.work, "run.json"), { force: true });
   writeFileSync(paths.html, `${normalizeArticle(article, leadTermsOf(metaMd))}\n`);
   writeFileSync(paths.meta, `${metaMd}\n`);
   db.prepare("INSERT OR REPLACE INTO drafts (candidate_id, dir, created) VALUES (?, ?, ?)").run(

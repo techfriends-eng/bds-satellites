@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { parseSiteConfig } from "../config/site.ts";
 import { BudgetExceeded, type Llm, type Stage } from "../llm/client.ts";
 import { sweepExhausted, standStuck } from "../pipeline.ts";
-import { fixesLeft } from "../stand/check.ts";
+import { checkDraft, fixesLeft } from "../stand/check.ts";
 import { openState } from "../store/db.ts";
 import { loadStyle } from "../style/rules.ts";
 import { images, links, sourceLinked, sourceNumbers, sourceUse, uniqueness } from "./checks.ts";
@@ -562,4 +562,20 @@ test("правка сломала код: число платных вызово
   assert.equal(st.status, "run_failed", "потолок правок выбран, но упал стенд: тема не снята");
   revised.run();
   assert.equal(fixesLeft(db, cfg, 5), cfg.stand.maxFixes * 3, "новая правка даёт новые починки");
+});
+
+test("черновик без run.sh с выбранным потолком правок снимается: чинить на стенде нечего", async () => {
+  const html = `<p>a</p>\n${pre("bash", "# demo.sh\necho real")}\n<!-- output demo.sh -->\n${pre("generic", "вывод")}`;
+  const { db, dir } = setup(html);
+  assert.equal(await checkDraft(deps(db, {}), { candidate_id: 5, dir }, "s1"), false);
+  const revised = db.prepare(
+    "INSERT INTO llm_calls (at, stage, model, candidate_id) VALUES ('x', 'revise', 'm', 5)",
+  );
+  for (let i = 0; i < cfg.gates.maxRevisionsTotal; i++) revised.run();
+  assert.equal(await gate(deps(db, {}), { candidate_id: 5, dir }, "s1").then((r) => r.ok), false);
+  const journal = { stats: {} as Record<string, unknown> };
+  sweepExhausted({ db, cfg, ids: [], journal });
+  const st = db.prepare("SELECT status FROM candidates WHERE id = 5").get() as { status: string };
+  assert.equal(st.status, "rejected");
+  assert.equal((journal.stats.dropped as unknown[]).length, 1);
 });

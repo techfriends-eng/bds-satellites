@@ -235,8 +235,11 @@ test("черновик: write упал — следующий прогон бе�
   await assert.rejects(writeDraft(deps(failing), row()), /write/);
   assert.ok(existsSync(join(dir, ".plans", "13.json")));
 
+  const oldRun = join(dir, "kraft_q", ".work", "run.json");
+  writeFileSync(oldRun, '{"ok": true}');
   const { llm, asked } = fakeLlm({ write: "=====ARTICLE=====\n<p>K</p>\n=====META=====\n# М\n" });
   assert.equal(await writeDraft(deps(llm), row()), join(dir, "kraft_q"));
+  assert.ok(!existsSync(oldRun), "прогон прежнего черновика к новому коду не относится");
   assert.deepEqual(
     asked.map((a) => a.stage),
     ["write"],

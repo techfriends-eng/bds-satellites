@@ -416,9 +416,12 @@ async function standAligned(deps: GateDeps, draft: Draft, slug: string): Promise
   return true;
 }
 
-/** Последний прогон кода был и не прошёл. Прогона нет вовсе — false. */
+/** Код запускали, и он не прошёл. Запускать было нечего (нет run.sh, плохие имена) — false: это провал текста. */
 export function standFailed(dir: string): boolean {
-  return existsSync(join(dir, ".work", "run.json")) && !standOk(dir);
+  const path = join(dir, ".work", "run.json");
+  if (!existsSync(path) || standOk(dir)) return false;
+  const { results } = JSON.parse(readFileSync(path, "utf8")) as { results?: object };
+  return Object.keys(results ?? {}).length > 0;
 }
 
 function standOk(dir: string): boolean {
