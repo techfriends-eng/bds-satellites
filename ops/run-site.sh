@@ -23,7 +23,7 @@ fi
 # Вне юнита lock попал бы в /tmp мимо $RUNTIME_DIRECTORY: такт юнита его не увидит и пойдёт параллельно
 # (а пока сайт жил на progon, сторож простоя не видел такой lock и выключал сервер посреди прогона).
 if [ -z "${RUNTIME_DIRECTORY:-}" ]; then
-  echo "запуск только через юнит: RUNBOOK сайта §9 (systemctl set-environment SAT_FORCE=1)" >&2
+  echo "запуск только через юнит: RUNBOOK сайта §9 (bds-prompts/ops/sat_run.sh)" >&2
   exit 2
 fi
 exec 9>"$RUNTIME_DIRECTORY/run.lock"

@@ -109,6 +109,16 @@ export function ledgerRow(
   return { id, revisions: n, reason: c?.status === "rejected" ? (c.score_reason ?? null) : null };
 }
 
+/**
+ * Упали все ленты сбора: такт отработал, но нового не увидел. Сторож `sat_last` читает только `sat.runs.error`, поэтому
+ * причина идёт туда. Код выхода прежний: шаги после сбора прошли, второй тревоги (юнит) не нужно.
+ */
+export function feedsDown(stats: Record<string, unknown>): string | null {
+  const { feeds, feed_errors, feed_error_codes } = stats;
+  if (!feeds || feeds !== feed_errors) return null;
+  return `сбор: упали все ленты (${feeds}), коды ${JSON.stringify(feed_error_codes ?? {})}`;
+}
+
 export function createJournal(db: Db, cfg: SiteConfig, command: string) {
   const started = new Date();
   const touched = new Set<number>();
@@ -134,7 +144,7 @@ export function createJournal(db: Db, cfg: SiteConfig, command: string) {
             started.toISOString(),
             JSON.stringify(stats),
             Math.round(costUsd * 1000) / 1000,
-            error,
+            [feedsDown(stats), error].filter(Boolean).join("; ").slice(0, 500) || null,
           ],
         );
         return true;

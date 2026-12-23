@@ -174,7 +174,7 @@ test("повтор и код ошибки ленты", () => {
 test("состояние: миграции идемпотентны", () => {
   const db = openState(":memory:");
   const n = db.prepare("SELECT count(*) AS n FROM _migrations").get() as { n: number };
-  assert.equal(n.n, 7);
+  assert.equal(n.n, 8);
 });
 
 test("сбор: статья, сохранённая с «&amp;» в адресе, второй раз не приходит", async () => {
