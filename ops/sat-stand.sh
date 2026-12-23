@@ -5,6 +5,7 @@
 set -euo pipefail
 PKG="$(cd "$(dirname "$0")/.." && pwd)"
 DISK_MAX_MB=20480
+CLEAN_S=180
 # Запрос дочитывается, иначе клиент вместо причины видит обрыв соединения.
 refuse() { cat >/dev/null; printf '{"ok":false,"error":"%s"}' "$1"; exit 0; }
 
@@ -14,10 +15,11 @@ me=$(id -un)
   refuse "стенд идёт от $me с группами «$(id -nG)», нужен bds-sat-<site>-stand без лишних групп"
 
 data="$STATE_DIRECTORY/docker"
-mkdir -p "$data" /tmp/home /tmp/runs
+mkdir -p /tmp/home /tmp/runs
 export HOME=/tmp/home XDG_RUNTIME_DIR="$RUNTIME_DIRECTORY" DOCKER_HOST="unix://$RUNTIME_DIRECTORY/docker.sock" \
   SAT_STAND_BASE=/tmp/runs
-exec 9>"$STATE_DIRECTORY/lock"
+# Замок на самом каталоге: файл внутри него код статьи мог бы подменить и повесить следующий вызов.
+exec 9<"$STATE_DIRECTORY"
 flock -w 60 9 || refuse "прошлый вызов стенда ещё убирается"
 
 # Стенды сайтов идут по одному: 6 ГБ на срезе рассчитаны на один. Порядок по номеру cgroup, он растёт с каждым юнитом.
@@ -28,15 +30,20 @@ older() { find /sys/fs/cgroup/user.slice -mindepth 2 -maxdepth 2 -name 'bds-sat-
 for _ in $(seq 60); do older || break; sleep 5; done
 older && refuse "стенд занят другим сайтом"
 
-# Контейнеры, сети и тома прошлого вызова, убитого по времени: с --restart они поднялись бы вместе с Docker.
+# Каталог писал код прошлой статьи. Остаётся только хранилище образов: контейнеры с --restart, swarm и плагины поднялись бы
+# вместе с Docker, а посторонние файлы копились бы мимо предела.
 # Файлы контейнеров принадлежат диапазону subuid, поэтому уборка идёт из того же пространства пользователей.
 # shellcheck disable=SC2016 # раскрывает внутренний bash
-rootlesskit bash -c 'rm -rf "$1"/{containers,network,volumes}
-  [ "$(du -sm "$1" | cut -f1)" -lt "$2" ] || rm -rf "$1"/*' _ "$data" "$DISK_MAX_MB" </dev/null >&2 9>&-
+timeout -k 5 "$CLEAN_S" rootlesskit bash -ec '
+  find "$1" -mindepth 1 -maxdepth 1 ! \( -name docker -type d \) -exec rm -rf {} +
+  mkdir -p "$1/docker"
+  find "$1/docker" -mindepth 1 -maxdepth 1 ! \( \( -name image -o -name overlay2 -o -name containerd \) -type d \) -exec rm -rf {} +
+  [ "$(du -sm "$1/docker" | cut -f1)" -lt "$2" ] || rm -rf "$1"/docker/*' _ "$STATE_DIRECTORY" "$DISK_MAX_MB" </dev/null >&2 9>&- ||
+  refuse "хранилище стенда не убралось, следующий вызов продолжит; причина в журнале юнита"
 
 # Лимиты cpu и памяти из compose rootless Docker умеет только через systemd: свой экземпляр, в cgroup этого же вызова.
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-/usr/lib/systemd/systemd --user </dev/null >&2 9>&- &
+setpriv --no-new-privs /usr/lib/systemd/systemd --user </dev/null >&2 9>&- &
 for _ in $(seq 20); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.5; done
 [ -S "$XDG_RUNTIME_DIR/bus" ] || refuse "systemd стенда не поднялся, причина в журнале юнита"
 dockerd-rootless.sh --data-root "$data" --exec-opt native.cgroupdriver=systemd \

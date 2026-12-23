@@ -224,8 +224,8 @@ SAT_SITE_DIR=../bds-sat-kafka SAT_STATE_DIR=/tmp/sat scripts/sat.mjs collect   #
 ### Стенд от отдельного пользователя (ADR 0009, по умолчанию выключен)
 
 Код статьи запускает `bds-sat-<site>-stand` в своём Docker без прав root. Docker живёт только внутри вызова: systemd
-поднимает юнит на подключение и снимает его вместе с контейнерами. Между вызовами остаются образы. Ставит автор на auto08, по одному сайту, после
-деплоя сайта с пакетом, где есть `ops/stand-setup.sh`:
+поднимает юнит на подключение и снимает его вместе с контейнерами. Между вызовами остаются образы и слои
+сборок. Ставит автор на auto08, по одному сайту, после деплоя сайта с пакетом, где есть `ops/stand-setup.sh`:
 
 ```sh
 sudo /opt/bds-sat-<site>/node_modules/bds-satellites/ops/stand-setup.sh <site>
@@ -243,10 +243,24 @@ free -m; df -h /var/lib                                                         
 sudo systemctl disable --now bds-sat-<site>-stand.socket
 sudo systemctl stop 'bds-sat-<site>-stand@*.service'
 ps -u bds-sat-<site>-stand                                                        # пусто
-sudo rm -rf /var/lib/bds-sat-<site>-stand                                         # образы, если стенд больше не нужен
 ```
 
-Журнал: `journalctl -u 'bds-sat-<site>-stand@*'`. Образы больше 20 ГБ стенд стирает сам перед следующим вызовом. Общий
+Стенд этому сайту больше не нужен совсем: убрать образы, юниты и пользователя. Пакеты общие для всех сайтов, их оставить.
+
+```sh
+uid=$(id -u bds-sat-<site>-stand)
+sudo rm -rf /var/lib/bds-sat-<site>-stand "/etc/systemd/system/user-$uid.slice.d"
+sudo rm -f /etc/systemd/system/bds-sat-<site>-stand.socket /etc/systemd/system/bds-sat-<site>-stand@.service
+sudo systemctl daemon-reload
+sudo userdel bds-sat-<site>-stand                                                 # вместе с диапазонами subuid и subgid
+```
+
+`stand-check.sh` не скачал образ, а с хоста он качается: посмотреть `nameserver` в `/etc/resolv.conf`. Адрес Tailscale
+`100.100.100.100` закрыт стенду вместе со всей сетью. Тогда в `/etc/systemd/system/user-<uid>.slice.d/60-dns.conf` записать
+`[Slice]` и `IPAddressAllow=100.100.100.100`, затем `systemctl daemon-reload` и проверка заново.
+
+Журнал: `journalctl -u 'bds-sat-<site>-stand@*'`. Образы больше 20 ГБ стенд стирает сам перед следующим вызовом;
+внутри вызова предела на диск нет. Общий
 `docker image prune` их не видит. Стенды разных сайтов идут по одному: второй ждёт до 5 минут, потом шаг падает со
 словами «стенд занят другим сайтом», тема ждёт следующего такта.
 

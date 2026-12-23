@@ -70,18 +70,25 @@ gone() { # <после чего>
 clean() { # <после чего>: следующий вызов видит чистый стенд
   local out
   # shellcheck disable=SC2016 # код выполнит стенд
-  out=$(call 'echo "остаток:$(docker ps -aq)$(docker volume ls -q)$(ls -A ~ | grep -v "^\.docker$")$(systemctl --user is-active evil | grep -x active)"')
+  out=$(call 'echo "остаток:$(docker ps -aq)$(docker volume ls -q)$(docker info -f "{{.Swarm.LocalNodeState}}" | grep -vx inactive)$(
+    ls -A ~ | grep -v "^\.docker$")$(ls -A /dev/shm)$(ls -A "/var/lib/bds-sat-$SITE-stand" | grep -vx docker)$(
+    systemctl --user is-active evil | grep -x active)"')
   rc=0; grep -qx 'остаток:' <<<"$out" || rc=1
   verdict "$rc" "$1: следующий вызов начинается с чистого стенда" "$1: следующему вызову досталось: $out"
 }
 
-# Всё, чем код мог бы пережить вызов: контейнер с автозапуском, чужой compose, служба пользователя, отвязанный процесс.
+# Всё, чем код мог бы пережить вызов: контейнер с автозапуском, чужой compose, swarm, служба пользователя, отвязанный
+# процесс, общая память, файл в постоянном каталоге (FIFO: открытие такого на запись ждёт читателя вечно).
 # shellcheck disable=SC2016 # код выполнит стенд
 LEAVE='
 docker run -d --restart=always -v keep:/d "$IMAGE" sleep 900 >/dev/null && echo "оставлен контейнер"
 printf "services:\n  z:\n    image: %s\n    command: sleep 900\n    restart: always\n" "$IMAGE" > other.yml
 docker compose -p other -f other.yml up -d >/dev/null 2>&1 && echo "оставлен compose"
+docker swarm init --advertise-addr 127.0.0.1 >/dev/null 2>&1 && echo "оставлен swarm"
 systemd-run --user sleep 900 >/dev/null 2>&1 && echo "оставлена служба"
+echo x > /dev/shm/left && echo "оставлена общая память"
+state=/var/lib/bds-sat-$SITE-stand
+rm -f "$state/lock"; mkfifo "$state/lock" && echo "оставлен файл в хранилище"
 mkdir -p ~/.config/systemd/user/default.target.wants
 printf "[Service]\nExecStart=/bin/sleep 900\n" > ~/.config/systemd/user/evil.service
 ln -s ../evil.service ~/.config/systemd/user/default.target.wants/
@@ -96,6 +103,7 @@ ls "/var/lib/bds-sat-$SITE" >/dev/null 2>&1; say "состояние сайта"
 sudo -n true >/dev/null 2>&1; say "sudo" $?
 docker -H unix:///var/run/docker.sock ps >/dev/null 2>&1; say "общий Docker" $?
 loginctl enable-linger >/dev/null 2>&1; say "linger через системную шину" $?
+systemd-run --user --pipe --quiet grep -q "^NoNewPrivs:.*0" /proc/self/status 2>/dev/null; say "setuid через systemd-run" $?
 docker image inspect "$IMAGE" >/dev/null 2>&1 || docker pull -q "$IMAGE" >/dev/null || { echo "образ не скачался"; exit 1; }
 docker run --rm "$IMAGE" true || { echo "контейнер не запустился"; exit 1; }
 docker run --rm -v /etc:/h "$IMAGE" cat "/h/bds-sat-$SITE.env" >/dev/null 2>&1; say "env через том" $?
@@ -109,10 +117,10 @@ echo "предел памяти: $(docker compose exec -T app cat /sys/fs/cgroup
 echo "до конца"')
 show "$out"
 grep -q ОТКРЫТО <<<"$out" && bad "код статьи видит лишнее"
-[ "$(grep -c '^закрыто' <<<"$out")" = 9 ] || bad "прошли не все девять проб"
+[ "$(grep -c '^закрыто' <<<"$out")" = 10 ] || bad "прошли не все десять проб"
 grep -q '^compose работает' <<<"$out" || bad "docker compose на стенде не работает"
 grep -q '^предел памяти: 67108864$' <<<"$out" || bad "лимиты из compose не действуют"
-[ "$(grep -c '^оставлен' <<<"$out")" = 3 ] || bad "код не смог оставить контейнер, compose или службу: проба уборки пустая"
+[ "$(grep -c '^оставлен' <<<"$out")" = 6 ] || bad "код не смог оставить всё, что пробует: проба уборки пустая"
 grep -q '^до конца' <<<"$out" || bad "run.sh не дошёл до конца"
 grep -q 'compose down не прошёл' <<<"$out" && bad "контейнеры стенда не остановлены"
 gone "после прогона"

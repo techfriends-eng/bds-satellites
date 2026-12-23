@@ -205,7 +205,11 @@ test("standFromEnv: по умолчанию локально; сокет нед�
 test("пределы времени вложены: прогон < юнит стенда < клиент", () => {
   const unit = readFileSync(join("ops", "stand", "site-stand@.service"), "utf8");
   const unitMs = Number(/^RuntimeMaxSec=(\d+)min$/m.exec(unit)?.[1]) * 60_000;
-  // Запас: до 5 минут ожидания другого стенда, минута на прошлый вызов, минута на Docker, минута на уборку.
-  assert.ok(STAND_BUDGET_MS + 8 * 60_000 < unitMs, `${STAND_BUDGET_MS} и ${unitMs}`);
+  const script = readFileSync(join("ops", "sat-stand.sh"), "utf8");
+  const clean = Number(/^CLEAN_S=(\d+)$/m.exec(script)?.[1]);
+  // До прогона: минута на прошлый вызов, 5 минут на стенд другого сайта, уборка хранилища, 10 с на systemd и минута
+  // на Docker. После: минута на уборку. Сверху минута запаса.
+  const around = (60 + 300 + clean + 10 + 60 + 60 + 60) * 1000;
+  assert.ok(STAND_BUDGET_MS + around < unitMs, `${STAND_BUDGET_MS} и ${unitMs}`);
   assert.ok(unitMs < CALL_TIMEOUT_MS);
 });

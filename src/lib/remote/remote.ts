@@ -80,7 +80,7 @@ export const CALL_TIMEOUT_MS = 60 * 60_000;
  * Предел прогона на стороне стенда. Меньше RuntimeMaxSec юнита (ops/stand/site-stand@.service), а тот меньше
  * CALL_TIMEOUT_MS: сначала стенд останавливает своё сам, потом systemd, и только потом сдаётся клиент.
  */
-export const STAND_BUDGET_MS = 45 * 60_000;
+export const STAND_BUDGET_MS = 40 * 60_000;
 
 export function sshTransport(host: string): Transport {
   return (input) => {

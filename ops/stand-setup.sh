@@ -12,12 +12,14 @@ U="$SU-stand"
 UNITS="$(cd "$(dirname "$0")" && pwd)/stand"
 id "$SU" >/dev/null 2>&1 || { echo "нет пользователя сайта $SU" >&2; exit 1; }
 
-if ! { command -v newuidmap && command -v slirp4netns && command -v dockerd-rootless.sh; } >/dev/null; then
+# dbus.socket из dbus-user-session: без него systemd стенда не даёт шину, и Docker стенда не ставит лимиты.
+if ! { command -v newuidmap && command -v slirp4netns && command -v dockerd-rootless.sh &&
+  ls /usr/lib/systemd/user/dbus.socket; } >/dev/null 2>&1; then
   # Версия ровно та, что у общего Docker: более новый пакет потянул бы обновление docker-ce, а с ним перезапуск всех
   # контейнеров хоста. У docker.io из Ubuntu такого пакета нет, скрипты rootless там лежат иначе.
   ver=$(dpkg-query -W -f '${Version}' docker-ce 2>/dev/null) || { echo "Docker на хосте не из пакета docker-ce: отказ" >&2; exit 1; }
   apt-get update -qq
-  apt-get install -y -qq uidmap slirp4netns "docker-ce-rootless-extras=$ver"
+  apt-get install -y -qq uidmap slirp4netns dbus-user-session "docker-ce-rootless-extras=$ver"
   [ "$(dpkg-query -W -f '${Version}' docker-ce)" = "$ver" ] || echo "ВНИМАНИЕ: docker-ce обновился, проверь контейнеры хоста" >&2
 fi
 

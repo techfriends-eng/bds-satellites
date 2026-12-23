@@ -25,6 +25,9 @@ StateDirectoryMode=0700
 RuntimeDirectory=bds-sat-__SITE__-stand/%i
 RuntimeDirectoryMode=0700
 PrivateTmp=true
+# /dev/shm и очереди сообщений тоже свои у вызова: иначе файл оттуда держал бы память среза до перезагрузки.
+PrivateIPC=true
+TemporaryFileSystem=/dev/shm:mode=1777
 ProtectSystem=strict
 # ProtectProc здесь нельзя: из своего пространства пользователей runc перестаёт видеть systemd стенда, и контейнеры с
 # лимитами не стартуют. Окружение чужих процессов закрыто и так, uid другой.
