@@ -150,6 +150,8 @@ export async function docsForPlan(
     connectionTimeoutMillis: 10_000,
     statement_timeout: 30_000,
   });
+  // Обрыв соединения, пока считаются вектора, приходит событием: без обработчика падал весь такт.
+  db.on("error", (err) => log(`индекс документации: ${err.message}`));
   try {
     await db.connect();
     const fragments = await gatherFragments(

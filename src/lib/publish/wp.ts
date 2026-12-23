@@ -170,6 +170,22 @@ export async function publishDraft(
   }
 }
 
+/** Пометка нового поста: по ней свой черновик узнаётся, если ответ WP на создание потерялся. */
+export function postMark(candidateId: number): string {
+  return `<!-- sat:${candidateId} -->`;
+}
+
+/**
+ * Черновик, созданный прошлым тактом, о котором база не узнала (таймаут ответа, падение процесса).
+ * Свой — только с пометкой темы и ещё в статусе draft: чужую запись с тем же slug не трогаем.
+ */
+async function lostPost(deps: PublishDeps, draft: DraftRef, slug: string): Promise<number | null> {
+  const found = await deps.wp.findEntry(slug, deps.creds);
+  if (found?.status !== "draft") return null;
+  const raw = await deps.wp.rawContent(found.id, deps.creds);
+  return raw.includes(postMark(draft.candidate_id)) ? found.id : null;
+}
+
 async function publishOnce(
   deps: PublishDeps,
   draft: DraftRef,
@@ -234,20 +250,21 @@ async function publishOnce(
   }
   const tags =
     cfg.publish.tags && seo.keywords.length ? await wp.ensureTags(seo.keywords, creds) : undefined;
+  const save = (p: Published) =>
+    db
+      .prepare("UPDATE drafts SET wp_post_id = ?, wp_url = ?, wp_status = ? WHERE id = ?")
+      .run(p.id, p.link, p.status, draft.id);
+  const postId = draft.wp_post_id ?? (await lostPost(deps, draft, slug));
   // Обложка отдельным запросом и раньше остального: Yoast пересчитывает og:image при сохранении записи,
   // а WP REST в одном запросе сначала сохраняет запись и только потом ставит обложку. Смену
   // _thumbnail_id Yoast не отслеживает, поэтому в og:image оставалась первая картинка текста
   // (19.12, spark #9289: схема 1 вместо превью после повторной публикации с картинками).
-  if (draft.wp_post_id && featured !== undefined)
+  if (postId && featured !== undefined)
     // contentHtml обязателен в toolkit; тот же текст уйдёт вторым запросом, лишней ревизии WP не создаёт
-    await wp.updateEntry(
-      draft.wp_post_id,
-      { contentHtml: content, featuredMedia: featured },
-      creds,
-    );
-  const entry = draft.wp_post_id
+    await wp.updateEntry(postId, { contentHtml: content, featuredMedia: featured }, creds);
+  const entry = postId
     ? await wp.updateEntry(
-        draft.wp_post_id,
+        postId,
         // Главная рубрика выбирается только из categories записи, а их обновление не шлёт: без пары
         // Yoast её молча игнорирует (wp/mu-plugins/bds-rest-seo-meta.php). Ставится при создании.
         {
@@ -263,7 +280,7 @@ async function publishOnce(
         {
           title,
           slug,
-          contentHtml: content,
+          contentHtml: `${content}\n${postMark(draft.candidate_id)}\n`,
           categories: cfg.publish.categories,
           tags,
           featuredMedia: featured,
@@ -272,13 +289,10 @@ async function publishOnce(
         },
         creds,
       );
+  // Номер поста — в базу сразу, до расписания: иначе сбой расписания каждым тактом плодил новый пост.
+  save(entry);
   const saved = await schedule(deps, entry, report);
-  db.prepare("UPDATE drafts SET wp_post_id = ?, wp_url = ?, wp_status = ? WHERE id = ?").run(
-    saved.id,
-    saved.link,
-    saved.status,
-    draft.id,
-  );
+  save(saved);
   return saved;
 }
 

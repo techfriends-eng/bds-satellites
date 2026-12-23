@@ -9,7 +9,7 @@ import type { Llm, Stage } from "../llm/client.ts";
 import { createFetcher, docUrlAllowed } from "../research/fetcher.ts";
 import { openState } from "../store/db.ts";
 import { loadStyle } from "../style/rules.ts";
-import { refreshSource, videoReader, writeDraft } from "./draft.ts";
+import { freeSlug, refreshSource, videoReader, writeDraft } from "./draft.ts";
 
 const ROOT = join(import.meta.dirname, "..", "..", "..");
 const cfg = parseSiteConfig(
@@ -386,4 +386,13 @@ test("rework: сайт исходника не отвечает — правка
   assert.equal(got.ok, true);
   assert.match(got.tried, /взят текст из черновика/);
   assert.equal(JSON.parse(readFileSync(research, "utf8")).source, text);
+});
+
+test("slug, занятый другой темой, получает хвост id; своя тема держит свой каталог", () => {
+  const db = seed();
+  db.prepare("INSERT INTO drafts (candidate_id, dir, created) VALUES (13, '/d/kraft', 'x')").run();
+  assert.equal(freeSlug(db, "kraft", 14), "kraft_14");
+  assert.equal(freeSlug(db, "kraft", 13), "kraft");
+  assert.equal(freeSlug(db, "kraft_quorum", 14), "kraft_quorum");
+  assert.equal(freeSlug(db, "Плохой", 14), "sat_14");
 });

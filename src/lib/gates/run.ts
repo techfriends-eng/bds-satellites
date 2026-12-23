@@ -62,6 +62,13 @@ function research(dir: string): {
   return existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : { source: "", docs: "", plan: {} };
 }
 
+/** Замечания из ответа проверки. Ответ другой формы — ошибка шага: молчание не должно давать PASS. */
+export function issuesOf(answer: unknown): Issue[] {
+  const list = Array.isArray(answer) ? answer : (answer as { issues?: unknown } | null)?.issues;
+  if (!Array.isArray(list)) throw new Error("проверка: в ответе нет списка issues");
+  return list as Issue[];
+}
+
 export async function review(
   deps: GateDeps,
   html: string,
@@ -75,9 +82,9 @@ export async function review(
     draft: html,
     sat_top: deps.style.satTop,
   });
-  const issues =
-    parseJson<{ issues?: Issue[] }>(await deps.llm.ask("review", system, user, 24_000, candidateId))
-      .issues ?? [];
+  const issues = issuesOf(
+    parseJson(await deps.llm.ask("review", system, user, 24_000, candidateId)),
+  );
   await classify(deps, issues, candidateId);
   for (const i of issues) {
     // Без типа или с чужим типом (и после переспроса) — серьёзно: сбой формата не должен давать PASS.
@@ -161,11 +168,17 @@ export async function gate(deps: GateDeps, draft: Draft, slug: string): Promise<
     if (existsSync(file)) others[name] = readFileSync(file, "utf8");
   }
   const lintRes = lint(deps.lintPy, draft.dir, slug, cfg.domain, r.plan.key || slug);
+  // Вывод прошлого удачного прогона остаётся в статье, даже если новый код упал: смотрим и на run.json.
+  const ran = standOk(draft.dir);
   const checks: Record<string, Check> = {
     lint: { ok: lintRes.ok, detail: lintRes.detail },
     code_ran: {
-      ok: !html.includes("[[output"),
-      detail: html.includes("[[output") ? "остались места вывода без вывода" : "вывод вставлен",
+      ok: ran && !html.includes("[[output"),
+      detail: !ran
+        ? "код не прошёл стенд"
+        : html.includes("[[output")
+          ? "остались места вывода без вывода"
+          : "вывод вставлен",
     },
     images: images(parseArticle(html).files, cfg),
     links: await links(html, cand.url, cfg.domain, deps.head, {
@@ -177,7 +190,7 @@ export async function gate(deps: GateDeps, draft: Draft, slug: string): Promise<
     courses: coursesListed(html, cfg),
   };
   // Лист фактов (ADR 0006): проверка сверяет текст о результате с листом текущего прогона.
-  const sheet = standOk(draft.dir) ? await factSheet(deps, draft, slug) : null;
+  const sheet = ran ? await factSheet(deps, draft, slug) : null;
   const issues = await review(deps, html, r.docs, draft.candidate_id, formatFacts(sheet));
   const high = issues.filter((i) => i.severity === "high").length;
   const dropped = issues.filter((i) => i.severity === "none").length;
@@ -307,11 +320,17 @@ export async function reviseOnce(
     writeFileSync(join(paths.work, "revise.rejected.txt"), answer);
   }
   if (problem) throw new Error(`правка не принята: ${problem.problem}`);
+  const changed = [...before.files].some(([n, b]) => after.files.get(n) !== b);
+  // Отчёт проверок относится к прежнему тексту. Если дальше прогон или проверка прервутся (потолок,
+  // занятая подписка), следующий такт обязан начать с них, а не снять тему и не править по старым замечаниям.
+  deps.db
+    .prepare("UPDATE candidates SET status = ? WHERE id = ?")
+    .run(changed ? "drafted" : standOk(draft.dir) ? "ran" : "run_failed", draft.candidate_id);
   // Вывод — только настоящий: возвращаем прежние блоки вывода, что бы ни написала модель.
   const fixed = setOutputs(next.article, outputsOf(html));
   writeFileSync(paths.html, fixed.endsWith("\n") ? fixed : `${fixed}\n`);
   writeFileSync(paths.meta, next.meta.endsWith("\n") ? next.meta : `${next.meta}\n`);
-  return [...before.files].some(([n, b]) => after.files.get(n) !== b);
+  return changed;
 }
 
 /** Сверка сделана после последнего прогона стенда (ADR 0003). Новый прогон — сверка заново. */

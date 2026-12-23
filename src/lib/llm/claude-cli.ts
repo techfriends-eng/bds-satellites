@@ -61,21 +61,34 @@ export const CLI_DEFAULTS: CliOptions = {
 };
 
 const WEEK = 7 * 24 * 3600;
+const KILL_GRACE_MS = 10_000;
 
 export const spawnRun: CliRun = (args, input, { cwd, timeoutMs, env }) =>
   new Promise((resolve, reject) => {
     const child = spawn(process.env.SAT_CLAUDE_BIN ?? "claude", args, { cwd, env });
     let stdout = "";
     let stderr = "";
-    const timer = setTimeout(() => child.kill("SIGTERM"), timeoutMs);
-    child.stdout.on("data", (b: Buffer) => (stdout += b.toString()));
-    child.stderr.on("data", (b: Buffer) => (stderr += b.toString()));
-    child.on("error", (err) => {
+    // Не ушёл по SIGTERM за 10 с — SIGKILL: иначе такт держал бы замок сайта до таймаута юнита (8 ч).
+    let hard: NodeJS.Timeout | undefined;
+    const timer = setTimeout(() => {
+      child.kill("SIGTERM");
+      hard = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
+    }, timeoutMs);
+    const stop = () => {
       clearTimeout(timer);
+      clearTimeout(hard);
+    };
+    // Кодировка на потоке, а не toString() куска: кириллица на границе кусков превращалась в U+FFFD.
+    child.stdout.setEncoding("utf8").on("data", (s: string) => (stdout += s));
+    child.stderr.setEncoding("utf8").on("data", (s: string) => (stderr += s));
+    // CLI вышел, не дочитав промпт (EPIPE): итог даст close, а не падение процесса.
+    child.stdin.on("error", () => {});
+    child.on("error", (err) => {
+      stop();
       reject(err);
     });
     child.on("close", (code) => {
-      clearTimeout(timer);
+      stop();
       resolve({ code, stdout, stderr });
     });
     child.stdin.end(input);

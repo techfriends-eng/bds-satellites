@@ -99,6 +99,7 @@ test("публикация: картинки в медиатеку, превью
   const calls: string[] = [];
   let n = 100;
   const wp = {
+    findEntry: async () => null,
     uploadMedia: async (i: { filename: string }) => {
       calls.push(`media ${i.filename}`);
       return { id: ++n, sourceUrl: `https://kafka-school.ru/wp-content/${i.filename}` };
@@ -203,6 +204,7 @@ test("публикация: метки из Keywords; seoMeta без mu-плаг
   const seen: { tags?: number[]; meta?: Record<string, string> }[] = [];
   let metaKeys = ["footnotes"];
   const wp = {
+    findEntry: async () => null,
     uploadMedia: async () => ({ id: 1, sourceUrl: "u" }),
     ensureTags: async (names: string[]) => names.map((_, i) => 40 + i),
     restMetaKeys: async () => metaKeys,
@@ -319,6 +321,7 @@ test("расписание: прошедший проверки черновик
   const { db, dir } = setup();
   const calls: string[] = [];
   const wp = {
+    findEntry: async () => null,
     uploadMedia: async (i: { filename: string }) => ({
       id: 1,
       sourceUrl: `https://k/${i.filename}`,
@@ -407,4 +410,77 @@ test("снять с расписания: POST status=draft", async () => {
   }) as typeof fetch;
   await unschedulePost("https://k", { username: "u", appPassword: "p" }, 9267, doFetch);
   assert.deepEqual(seen, ['POST https://k/wp-json/wp/v2/posts/9267 {"status":"draft"}']);
+});
+
+test("сбой расписания и потерянный ответ WP не плодят черновики", async () => {
+  const { db } = setup();
+  const posts: { id: number; raw: string; status: string }[] = [];
+  let fail: "answer" | "dates" | null = "answer";
+  const view = (p: { id: number; status: string }) => ({
+    id: p.id,
+    link: "L",
+    slug: "s1",
+    status: p.status,
+  });
+  const wp = {
+    uploadMedia: async () => ({ id: 1, sourceUrl: "u" }),
+    findEntry: async () => (posts[0] ? view(posts[0]) : null),
+    rawContent: async () => posts[0].raw,
+    createEntry: async (i: { contentHtml: string }) => {
+      const post = { id: 100 + posts.length, raw: i.contentHtml, status: "draft" };
+      posts.push(post);
+      if (fail === "answer") throw new Error("таймаут ответа");
+      return view(post);
+    },
+    updateEntry: async () => view(posts[0]),
+    entryDates: async () => {
+      if (fail === "dates") throw new Error("таймаут дат");
+      return [];
+    },
+    publishEntry: async () => view({ ...posts[0], status: "future" }),
+  } as unknown as WpClient;
+  const on = { ...cfg, publish: { ...cfg.publish, status: "future" as const, lane: 0 } };
+  const go = () =>
+    publishDraft(
+      {
+        db,
+        cfg: on,
+        wp,
+        creds: { username: "u", appPassword: "p" },
+        styleFailures: () => [],
+      },
+      db.prepare("SELECT * FROM drafts WHERE id = 1").get() as never,
+      "s1",
+    );
+  const postId = () =>
+    (db.prepare("SELECT wp_post_id AS n FROM drafts WHERE id = 1").get() as { n: number | null }).n;
+  await assert.rejects(go(), /таймаут ответа/);
+  assert.equal(postId(), null);
+  fail = "dates";
+  await assert.rejects(go(), /таймаут дат/);
+  assert.equal(postId(), 100, "свой черновик найден по пометке, номер записан до расписания");
+  fail = null;
+  assert.equal(((await go()) as { status: string }).status, "future");
+  assert.equal(posts.length, 1);
+});
+
+test("чужой черновик с тем же slug не присваивается", async () => {
+  const { db } = setup();
+  const created: number[] = [];
+  const wp = {
+    uploadMedia: async () => ({ id: 1, sourceUrl: "u" }),
+    findEntry: async () => ({ id: 7, link: "L", slug: "s1", status: "draft" }),
+    rawContent: async () => "<p>текст автора</p><!-- sat:51 -->",
+    createEntry: async () => {
+      created.push(8);
+      return { id: 8, link: "L", slug: "s1-2", status: "draft" };
+    },
+    updateEntry: async () => assert.fail("чужую запись трогать нельзя"),
+  } as unknown as WpClient;
+  await publishDraft(
+    { db, cfg, wp, creds: { username: "u", appPassword: "p" }, styleFailures: () => [] },
+    db.prepare("SELECT * FROM drafts WHERE id = 1").get() as never,
+    "s1",
+  );
+  assert.deepEqual(created, [8]);
 });

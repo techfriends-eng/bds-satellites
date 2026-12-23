@@ -14,7 +14,7 @@ import { parseSiteConfig } from "../config/site.ts";
 import type { Llm } from "../llm/client.ts";
 import { openState } from "../store/db.ts";
 import { checkDraft, runOnce } from "./check.ts";
-import { clearWork, commandFor, runStand, shellExec, type Exec } from "./runner.ts";
+import { clearWork, commandFor, runStand, shellExec, standEnv, type Exec } from "./runner.ts";
 
 const ROOT = join(import.meta.dirname, "..", "..", "..");
 const pre = (lang: string, body: string) =>
@@ -31,6 +31,26 @@ test("раннер по-настоящему: run.sh, затем файл с в�
   assert.equal(res["t.py"].rc, 3);
   assert.equal(res["t.py"].out.trim(), "task");
   assert.equal(res._down, undefined, "без compose.yaml стенд не гасится");
+});
+
+test("код статьи не видит секретов конвейера, а нужное окружение видит", () => {
+  const work = mkdtempSync(join(tmpdir(), "stand-"));
+  process.env.WP_APP_PASSWORD = "secret-wp";
+  try {
+    const files = new Map([
+      ["run.sh", 'echo "pw=$WP_APP_PASSWORD keep=$KEEP path=${PATH:+есть}"\n'],
+    ]);
+    const res = runStand(join(work, "p"), "sat-test-2", files, [], shellExec);
+    assert.equal(res["run.sh"].out.trim(), "pw= keep=1 path=есть");
+  } finally {
+    delete process.env.WP_APP_PASSWORD;
+  }
+  assert.deepEqual(
+    Object.keys(
+      standEnv("p", { SAT_DB_URL: "x", DOCKER_HOST: "d", https_proxy: "h", LC_ALL: "C" }),
+    ),
+    ["DOCKER_HOST", "https_proxy", "LC_ALL", "COMPOSE_PROJECT_NAME", "KEEP", "PYTHONUNBUFFERED"],
+  );
 });
 
 test("раннер: каталог с недоступными файлами чистит контейнер", () => {

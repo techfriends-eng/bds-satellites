@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  spawnRun,
   CLI_DEFAULTS,
   createClaudeCli,
   parseStream,
@@ -401,4 +402,35 @@ test("parseStream: повторное общее seven_day обновляет о
   const l = parseStream(out, "haiku", NOW).limits;
   assert.equal(l?.sevenDay?.utilization, 0.3);
   assert.equal(l?.status, "allowed");
+});
+
+/** Настоящий запуск подставного CLI через SAT_CLAUDE_BIN. */
+async function withBin(script: string, input: string, timeoutMs: number) {
+  const dir = mkdtempSync(join(tmpdir(), "cli-"));
+  const bin = join(dir, "claude");
+  writeFileSync(bin, `#!${process.execPath}\n${script}`, { mode: 0o755 });
+  const prev = process.env.SAT_CLAUDE_BIN;
+  process.env.SAT_CLAUDE_BIN = bin;
+  try {
+    return await spawnRun([], input, { cwd: dir, timeoutMs, env: process.env });
+  } finally {
+    if (prev === undefined) delete process.env.SAT_CLAUDE_BIN;
+    else process.env.SAT_CLAUDE_BIN = prev;
+  }
+}
+
+test("ответ CLI: буква на границе кусков не портится", async () => {
+  const r = await withBin(
+    `const b = Buffer.from("Кафка");
+     process.stdout.write(b.subarray(0, 3));
+     setTimeout(() => process.stdout.write(b.subarray(3)), 100);`,
+    "",
+    10_000,
+  );
+  assert.equal(r.stdout, "Кафка");
+});
+
+test("CLI вышел, не дочитав промпт: код возврата, а не падение процесса", async () => {
+  const r = await withBin("process.exit(3);", "x".repeat(5_000_000), 10_000);
+  assert.equal(r.code, 3);
 });

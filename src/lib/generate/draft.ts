@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { leadTermsOf, normalizeArticle, splitAnswer } from "../article/html.ts";
 import type { SiteConfig } from "../config/site.ts";
 import { parseJson, Truncated, type Llm } from "../llm/client.ts";
@@ -173,6 +173,18 @@ export async function refreshSource(
 }
 
 /**
+ * Slug придумывает модель и о занятых не знает. Каталог другой темы не отдаём: новая статья легла бы
+ * поверх её файлов и с её gates.json ушла бы в её пост WP непроверенной.
+ */
+export function freeSlug(db: Db, slug: string | undefined, id: number): string {
+  if (!/^[a-z0-9_]+$/.test(slug ?? "")) return `sat_${id}`;
+  const taken = (
+    db.prepare("SELECT dir FROM drafts WHERE candidate_id != ?").all(id) as { dir: string }[]
+  ).some((d) => basename(d.dir) === slug);
+  return taken ? `${slug}_${id}` : slug!;
+}
+
+/**
  * Возвращает каталог черновика или null: план сказал «не брать» (status = rejected) либо текст исходника
  * получить не удалось (status = unreadable). LLM в последнем случае не вызывается.
  */
@@ -235,7 +247,7 @@ export async function writeDraft(deps: DraftDeps, row: Candidate): Promise<strin
     writeFileSync(cachePath, JSON.stringify(research));
   }
   const { source, docs, plan } = research;
-  const slug = /^[a-z0-9_]+$/.test(plan.slug ?? "") ? plan.slug : `sat_${row.id}`;
+  const slug = freeSlug(db, plan.slug, row.id);
 
   const paths = draftPaths(join(deps.draftsDir, slug), slug);
   mkdirSync(paths.work, { recursive: true });

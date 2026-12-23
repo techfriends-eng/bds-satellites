@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -13,6 +13,7 @@ import {
   aligned,
   finish,
   gate,
+  issuesOf,
   REWORK_ISSUE,
   reviseOnce,
   rework,
@@ -39,6 +40,11 @@ test("образы: тег не из кэша и latest — провал, сво
   assert.match(r.detail, /apache\/kafka:4\.0\.0 вместо apache\/kafka:4\.3\.2/);
   assert.match(r.detail, /redis:latest без точного тега/);
   assert.ok(!r.detail.includes("postgres"));
+});
+
+test("образы: комментарий после тега не прячет образ от проверки", () => {
+  const r = images(new Map([["compose.yaml", "    image: apache/kafka:latest  # брокер\n"]]), cfg);
+  assert.equal(r.ok, false);
 });
 
 test("ссылки: исходник обязателен, мёртвая внешняя — провал, свои не проверяются", async () => {
@@ -69,6 +75,7 @@ function setup(html: string) {
   mkdirSync(join(dir, ".work"), { recursive: true });
   writeFileSync(join(dir, "s1.html"), html);
   writeFileSync(join(dir, "s1_meta.md"), "# m\n");
+  writeFileSync(join(dir, ".work", "run.json"), JSON.stringify({ ok: true, results: {} }));
   writeFileSync(
     join(dir, ".work", "research.json"),
     JSON.stringify({ source: "", docs: "док", plan: { key: "KRaft" } }),
@@ -155,6 +162,7 @@ test("проверка: подписка занята на переспросе 
 test("проверка: verdict ok и «оставить как есть» не валят, без типа — переспрос", async () => {
   const html = `<p>лид</p>\n${pre("bash", "# run.sh\necho")}\n<!-- output run.sh -->\n${pre("generic", "ok")}`;
   const { db, dir } = setup(html);
+  rmSync(join(dir, ".work", "run.json")); // без листа фактов: первый вызов модели — сама проверка
   const first = {
     issues: [
       { kind: "output_mismatch", verdict: "ok", quote: "q", problem: "это согласуется с выводом" },
@@ -460,4 +468,47 @@ test("сверка: без своей строки в конфиге — мод�
   );
   assert.deepEqual(c.llm.models.align, ["claude-cli:sonnet", "anthropic/claude-sonnet-5.5"]);
   assert.deepEqual(c.llm.reasoning.align, { effort: "medium" });
+});
+
+test("код упал на стенде, а в статье остался вывод прошлого прогона — провал", async () => {
+  const html = `<p>лид</p>\n${pre("bash", "# run.sh\nexit 7")}\n<!-- output run.sh -->\n${pre("generic", "старый вывод")}`;
+  const { db, dir } = setup(html);
+  writeFileSync(join(dir, ".work", "run.json"), JSON.stringify({ ok: false, results: {} }));
+  const rep = await gate(deps(db, { review: '{"issues": []}' }), { candidate_id: 5, dir }, "s1");
+  assert.deepEqual(rep.checks.code_ran, { ok: false, detail: "код не прошёл стенд" });
+  assert.equal(rep.ok, false);
+});
+
+test("смысловая проверка: массив без обёртки принимается, другая форма — ошибка, а не PASS", () => {
+  const one = { severity: "", quote: "q", problem: "p" };
+  assert.deepEqual(issuesOf([one]), [one]);
+  assert.deepEqual(issuesOf({ issues: [] }), []);
+  for (const bad of [one, { error: "лимит" }, {}, null, { issues: "нет" }])
+    assert.throws(() => issuesOf(bad), /нет списка issues/);
+});
+
+test("проверка прервана после правки: следующий такт начинает с неё, тема не снимается", async () => {
+  const html = `<p>a</p>\n${pre("bash", "# run.sh\necho real")}\n<!-- output run.sh -->\n${pre("generic", "вывод")}`;
+  const { db, dir } = setup(html);
+  const status = () =>
+    (db.prepare("SELECT status FROM candidates WHERE id = 5").get() as { status: string }).status;
+  const stop = async (from: string, to: string) => {
+    db.prepare("UPDATE candidates SET status = 'gate_failed' WHERE id = 5").run();
+    writeFileSync(
+      join(dir, ".work", "gates.json"),
+      JSON.stringify({ ok: false, checks: {}, review: [] }),
+    );
+    const d = deps(db, {});
+    d.exec = () => {
+      throw new BudgetExceeded("потолок");
+    };
+    d.llm.ask = async (stage) => {
+      if (stage !== "revise") throw new BudgetExceeded("потолок");
+      return `=====FIND ARTICLE=====\n${from}\n=====REPLACE=====\n${to}`;
+    };
+    await assert.rejects(finish(d, { candidate_id: 5, dir }, "s1"), BudgetExceeded);
+    return status();
+  };
+  assert.equal(await stop("<p>a</p>", "<p>b</p>"), "ran", "текст: сразу к проверкам");
+  assert.equal(await stop("echo real", "echo new"), "drafted", "код: сначала стенд");
 });
