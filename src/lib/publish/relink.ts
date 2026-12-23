@@ -1,6 +1,7 @@
 import type { SiteConfig } from "../config/site.ts";
 import type { Db } from "../store/db.ts";
 import { courseLinks } from "./courses.ts";
+import { fingerprint, isOurs, pendingMark, type PostSnapshot } from "./seen.ts";
 import { postGone } from "./wp.ts";
 
 /**
@@ -35,6 +36,28 @@ export function relinkPosts(db: Db): number[] {
     )
     .all() as { id: number }[];
   return rows.map((r) => r.id);
+}
+
+/**
+ * Запись тела с обновлением отпечатка (publish/seen.ts): иначе следующий такт принял бы новые ссылки за
+ * правку автора. Пост, который автор уже правил, остаётся правленым: отпечаток не трогаем.
+ */
+export async function writeSeen(
+  db: Db,
+  snapshot: (id: number) => Promise<PostSnapshot>,
+  write: () => Promise<void>,
+  id: number,
+  html: string,
+): Promise<void> {
+  const row = db.prepare("SELECT wp_seen FROM drafts WHERE wp_post_id = ?").get(id) as
+    | { wp_seen: string | null }
+    | undefined;
+  const before = row?.wp_seen ? await snapshot(id) : null;
+  if (!before || !isOurs(before, row!.wp_seen!)) return write();
+  const see = db.prepare("UPDATE drafts SET wp_seen = ? WHERE wp_post_id = ?");
+  see.run(pendingMark(fingerprint(before), html), id);
+  await write();
+  see.run(fingerprint(await snapshot(id)), id);
 }
 
 export async function relink(

@@ -9,6 +9,8 @@ import { parseVisuals } from "@techfriends-eng/toolkit/visuals";
 import { leadTermsOf, normalizeArticle } from "../article/html.ts";
 import { pickSlot } from "./slot.ts";
 import { courseLinks } from "./courses.ts";
+import { authorEdit, fingerprint, pendingMark, type PostSnapshot } from "./seen.ts";
+import { adoptedPost } from "../sources/adopt.ts";
 
 /*
  * Статья в WordPress сайта через toolkit/wp. Пост создаётся черновиком. При publish.status future
@@ -59,6 +61,9 @@ export const YOAST_KEYS = [
   "_yoast_wpseo_primary_category",
 ] as const;
 
+/** Поля Yoast, которые шлёт обновление поста (без главной рубрики, см. withoutPrimary). */
+const SEEN_YOAST = YOAST_KEYS.filter((k) => k !== "_yoast_wpseo_primary_category");
+
 export function yoastMeta(
   seo: ReturnType<typeof seoOf>,
   categories: number[],
@@ -86,25 +91,28 @@ export function postGone(err: unknown): boolean {
   );
 }
 
-/** REST WP мимо toolkit/wp: корзины и смены статуса в нём нет. Ошибка — WpError, как у toolkit. */
+/** REST WP мимо toolkit/wp: корзины, смены статуса и полей записи одним запросом в нём нет. Ошибка — WpError, как у toolkit. */
 async function wpRest(
   baseUrl: string,
   creds: WpCredentials,
-  method: "DELETE" | "POST",
+  method: "DELETE" | "POST" | "GET",
   postId: number,
   doFetch: typeof fetch,
   body?: unknown,
 ): Promise<Response> {
-  return doFetch(`${baseUrl.replace(/\/+$/, "")}/wp-json/wp/v2/posts/${postId}`, {
-    method,
-    headers: {
-      Accept: "application/json",
-      ...(body ? { "Content-Type": "application/json" } : {}),
-      Authorization: `Basic ${Buffer.from(`${creds.username}:${creds.appPassword}`).toString("base64")}`,
+  return doFetch(
+    `${baseUrl.replace(/\/+$/, "")}/wp-json/wp/v2/posts/${postId}${method === "GET" ? "?context=edit" : ""}`,
+    {
+      method,
+      headers: {
+        Accept: "application/json",
+        ...(body ? { "Content-Type": "application/json" } : {}),
+        Authorization: `Basic ${Buffer.from(`${creds.username}:${creds.appPassword}`).toString("base64")}`,
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(20_000),
     },
-    body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(20_000),
-  });
+  );
 }
 
 /**
@@ -135,17 +143,59 @@ export async function unschedulePost(
   if (!res.ok) throw new WpError(`POST posts/${postId} status=draft`, res.status, await res.text());
 }
 
+/** Пост как он сейчас в WP: поля, которые пишет конвейер (publish/seen.ts). */
+export async function postSnapshot(
+  baseUrl: string,
+  creds: WpCredentials,
+  postId: number,
+  doFetch: typeof fetch = fetch,
+): Promise<PostSnapshot> {
+  const res = await wpRest(baseUrl, creds, "GET", postId, doFetch);
+  if (!res.ok) throw new WpError(`GET posts/${postId}`, res.status, await res.text());
+  const p = (await res.json()) as {
+    status?: string;
+    title?: { raw?: string };
+    content?: { raw?: string };
+    featured_media?: number;
+    tags?: number[];
+    meta?: Record<string, unknown>;
+  };
+  // Без raw отпечаток был бы одинаковым у любого текста: это сбой, а не «правок нет».
+  if (typeof p.content?.raw !== "string" || typeof p.title?.raw !== "string" || !p.status)
+    throw new Error(`GET posts/${postId}: в ответе нет content.raw, title.raw или status`);
+  return {
+    status: p.status,
+    title: p.title.raw,
+    content: p.content.raw,
+    featuredMedia: p.featured_media ?? 0,
+    tags: p.tags ?? [],
+    seo: SEEN_YOAST.map((k) => String(p.meta?.[k] ?? "")),
+  };
+}
+
 type PublishDeps = {
   db: Db;
   cfg: SiteConfig;
   wp: WpClient;
   creds: WpCredentials;
   styleFailures: (dir: string, slug: string) => string[];
+  /** Пост как он сейчас в WP (postSnapshot): по нему видны правки автора. */
+  snapshot: (postId: number) => Promise<PostSnapshot>;
+  /** `sat publish <id> --force`: автор согласен заменить свои правки версией конвейера. */
+  overwrite?: boolean;
   /** Занятые даты сайта (`date_gmt`) для расписания: читаются один раз за прогон, пополняются. */
   busy?: { dates: string[] | null };
   now?: () => Date;
 };
-type DraftRef = { id: number; candidate_id: number; dir: string; wp_post_id: number | null };
+type DraftRef = {
+  id: number;
+  candidate_id: number;
+  dir: string;
+  wp_post_id: number | null;
+  wp_status?: string | null;
+  wp_seen?: string | null;
+};
+type Outcome = Published | { blocked: string[] } | { held: string } | { edited: string };
 
 /**
  * Публикация черновика. Пост, который человек удалил в WP, конвейер не пересоздаёт: удаление —
@@ -156,7 +206,7 @@ export async function publishDraft(
   deps: PublishDeps,
   draft: DraftRef,
   slug: string,
-): Promise<Published | { blocked: string[] } | { held: string } | { gone: string }> {
+): Promise<Outcome | { gone: string }> {
   try {
     return await publishOnce(deps, draft, slug);
   } catch (err) {
@@ -190,11 +240,7 @@ async function lostPost(
   return raw.includes(postMark(draft.candidate_id)) ? found : null;
 }
 
-async function publishOnce(
-  deps: PublishDeps,
-  draft: DraftRef,
-  slug: string,
-): Promise<Published | { blocked: string[] } | { held: string }> {
+async function publishOnce(deps: PublishDeps, draft: DraftRef, slug: string): Promise<Outcome> {
   const { db, cfg, wp, creds } = deps;
   const blocked = deps.styleFailures(draft.dir, slug);
   if (blocked.length) return { blocked };
@@ -216,6 +262,34 @@ async function publishOnce(
   const meta = readFileSync(paths.meta, "utf8");
   let html = normalizeArticle(raw, leadTermsOf(meta));
   if (html !== raw) writeFileSync(paths.html, html);
+
+  const title = titleOf(meta, slug);
+  const save = (p: Published) =>
+    db
+      .prepare("UPDATE drafts SET wp_post_id = ?, wp_url = ?, wp_status = ? WHERE id = ?")
+      .run(p.id, p.link, p.status, draft.id);
+  const see = (mark: string) =>
+    db.prepare("UPDATE drafts SET wp_seen = ? WHERE id = ?").run(mark, draft.id);
+  const lost = draft.wp_post_id ? null : await lostPost(deps, draft, slug);
+  // Найденный — в базу до обновления: оно стирает пометку, и второй потерянный ответ снова дал бы дубль.
+  if (lost) save(lost);
+  const postId = draft.wp_post_id ?? lost?.id ?? null;
+  // Сверка до загрузки картинок: пост с правками автора не получает ничего.
+  let before: string | null = null;
+  if (postId) {
+    const post = await deps.snapshot(postId);
+    // Первая запись в пост из sat adopt заменяет старый текст, для этого его и привязали.
+    const firstAdopted = !draft.wp_seen && adoptedPost(db, draft.candidate_id) === postId;
+    const edited =
+      deps.overwrite || firstAdopted
+        ? null
+        : authorEdit(post, draft.wp_seen ?? null, draft.wp_status ?? null, {
+            title,
+            html: gateNote(report) + courseLinks(html, cfg, slug).html,
+          });
+    if (edited) return { edited: `${edited}, конвейер его не обновляет` };
+    before = fingerprint(post);
+  }
 
   const { preview, schemes } = parseVisuals(meta);
   // Загруженное помним: повторная публикация не плодит копии картинок в медиатеке.
@@ -239,7 +313,6 @@ async function publishOnce(
     if (preview && img.file === preview.file) featured = uploaded[img.file].id;
   }
   const content = gateNote(report) + courseLinks(html, cfg, slug).html;
-  const title = titleOf(meta, slug);
   const seo = seoOf(meta);
   // Без mu-плагина WordPress молча выбрасывает поля Yoast: проверяем схему REST до записи (ToDo 99).
   let seoMeta: Record<string, string> | undefined;
@@ -254,14 +327,7 @@ async function publishOnce(
   }
   const tags =
     cfg.publish.tags && seo.keywords.length ? await wp.ensureTags(seo.keywords, creds) : undefined;
-  const save = (p: Published) =>
-    db
-      .prepare("UPDATE drafts SET wp_post_id = ?, wp_url = ?, wp_status = ? WHERE id = ?")
-      .run(p.id, p.link, p.status, draft.id);
-  const lost = draft.wp_post_id ? null : await lostPost(deps, draft, slug);
-  // Найденный — в базу до обновления: оно стирает пометку, и второй потерянный ответ снова дал бы дубль.
-  if (lost) save(lost);
-  const postId = draft.wp_post_id ?? lost?.id ?? null;
+  see(pendingMark(before, content));
   // Обложка отдельным запросом и раньше остального: Yoast пересчитывает og:image при сохранении записи,
   // а WP REST в одном запросе сначала сохраняет запись и только потом ставит обложку. Смену
   // _thumbnail_id Yoast не отслеживает, поэтому в og:image оставалась первая картинка текста
@@ -298,6 +364,7 @@ async function publishOnce(
       );
   // Номер поста — в базу сразу, до расписания: иначе сбой расписания каждым тактом плодил новый пост.
   save(entry);
+  see(fingerprint(await deps.snapshot(entry.id)));
   const saved = await schedule(deps, entry, report);
   save(saved);
   return saved;

@@ -7,7 +7,7 @@ import { parseJson, type Llm } from "../llm/client.ts";
 import { render } from "../prompts/render.ts";
 import type { Db } from "../store/db.ts";
 import type { StandRunner } from "../remote/remote.ts";
-import { badNames, failed, runStand, shellExec, type Exec, type RunResults } from "./runner.ts";
+import { failed, runProblem, runStand, shellExec, type Exec, type RunResults } from "./runner.ts";
 
 /** Шаг прогона: код статьи на стенде, до stand.maxFixes починок через LLM, настоящий вывод в статью. */
 
@@ -88,9 +88,9 @@ export async function checkDraft(
   for (let attempt = 0; attempt <= cfg.stand.maxFixes; attempt++) {
     const parsed = parseArticle(html);
     outputs = parsed.outputs;
-    const bad = badNames(parsed.files);
-    if (bad.length || !parsed.files.has("run.sh")) {
-      log.push({ attempt, error: `нет run.sh или плохие имена: ${bad.join(", ")}` });
+    const problem = runProblem(parsed.files);
+    if (problem) {
+      log.push({ attempt, error: problem });
       break;
     }
     // Файл с собственным местом вывода запускает раннер. Если run.sh тоже его зовёт, файл идёт дважды

@@ -14,6 +14,7 @@ import { render } from "../prompts/render.ts";
 import type { Style } from "../style/rules.ts";
 import type { Db } from "../store/db.ts";
 import { checkDraft, type StandDeps } from "../stand/check.ts";
+import { badNames, runProblem } from "../stand/runner.ts";
 import { coursesListed } from "../publish/courses.ts";
 import { cachedFacts, factSheet, formatFacts, runHash } from "./facts.ts";
 import { images, links, lint, sourceUse, uniqueness, type Check, type Head } from "./checks.ts";
@@ -179,17 +180,18 @@ export async function gate(
   const lintRes = lint(deps.lintPy, draft.dir, slug, cfg.domain, r.plan.key || slug);
   // Вывод прошлого удачного прогона остаётся в статье, даже если новый код упал: смотрим и на run.json.
   const ran = standOk(draft.dir);
+  const files = parseArticle(html).files;
   const checks: Record<string, Check> = {
     lint: { ok: lintRes.ok, detail: lintRes.detail },
     code_ran: {
       ok: ran && !html.includes("[[output"),
       detail: !ran
-        ? "код не прошёл стенд"
+        ? (runProblem(files) ?? "код не прошёл стенд")
         : html.includes("[[output")
           ? "остались места вывода без вывода"
           : "вывод вставлен",
     },
-    images: images(parseArticle(html).files, cfg),
+    images: images(files, cfg),
     links: await links(html, cand.url, cfg.domain, deps.head, {
       use: sourceUse(r.plan),
       text: r.source,
@@ -256,6 +258,34 @@ function setIssue(drift: string): Issue {
   };
 }
 
+/** Набор файлов нельзя запустить (нет run.sh, негодное имя): правка обязана его починить. */
+function runIssue(problem: string): Issue {
+  return {
+    severity: "high",
+    quote: "",
+    problem: `Код статьи нельзя запустить на стенде: ${problem}.`,
+    fix: "Исправь именно это, правило «новые файлы не добавляй» здесь не действует. Нужен блок кода bash с первой строкой «# run.sh», который запускает пример целиком, и сразу после него блок generic с текстом [[output run.sh]]. Имя файла из первой строки: латиница, цифры, точка, дефис, подчёркивание. Остальные файлы и места вывода сохрани.",
+  };
+}
+
+/**
+ * Что не так с набором после правки, которая чинит незапускаемый код: он обязан запускаться, а годные
+ * файлы и их места вывода — остаться. Добавлять файлы и переименовывать негодные можно.
+ */
+function repairDrift(before: Parsed, after: Parsed): string {
+  const bad = badNames(before.files);
+  const lost = [
+    ...[...before.files.keys()].filter((n) => !after.files.has(n)),
+    ...before.outputs.filter((n) => !after.outputs.includes(n)),
+  ].filter((n) => !bad.includes(n));
+  return [
+    runProblem(after.files) ?? "",
+    lost.length ? `пропали ${[...new Set(lost)].join(", ")}` : "",
+  ]
+    .filter(Boolean)
+    .join("; ");
+}
+
 /**
  * Одна правка. true — изменился код (нужен новый прогон). `extra` — замечания сверх отчёта проверок.
  */
@@ -274,10 +304,16 @@ export async function reviseOnce(
     .map(([k, v]) => `- ${k}: ${v.detail}`)
     .join("\n");
   const r = research(draft.dir);
+  const before = parseArticle(html);
+  const broken = runProblem(before.files);
   const { system, user } = render(deps.promptDirs, "revise", deps.cfg, {
     lint: failedChecks || "- нет",
     issues: JSON.stringify(
-      [...extra, ...report.review.filter((i) => i.severity === "high" || i.severity === "medium")],
+      [
+        ...(broken ? [runIssue(broken)] : []),
+        ...extra,
+        ...report.review.filter((i) => i.severity === "high" || i.severity === "medium"),
+      ],
       null,
       1,
     ),
@@ -297,7 +333,6 @@ export async function reviseOnce(
     sat_delta: deps.style.satDelta,
     sat_top: deps.style.satTop,
   });
-  const before = parseArticle(html);
   let next = { article: html, meta };
   let after = before;
   let problem: Issue | null = null;
@@ -319,9 +354,9 @@ export async function reviseOnce(
       else {
         next = applied;
         after = parseArticle(next.article);
-        const drift = setDrift(before, after);
+        const drift = broken ? repairDrift(before, after) : setDrift(before, after);
         if (drift) {
-          problem = setIssue(drift);
+          problem = broken ? runIssue(drift) : setIssue(drift);
           writeFileSync(join(paths.work, "revise.rejected.html"), next.article);
         }
       }
@@ -330,7 +365,9 @@ export async function reviseOnce(
     writeFileSync(join(paths.work, "revise.rejected.txt"), answer);
   }
   if (problem) throw new Error(`правка не принята: ${problem.problem}`);
-  const changed = [...before.files].some(([n, b]) => after.files.get(n) !== b);
+  const changed =
+    after.files.size !== before.files.size ||
+    [...before.files].some(([n, b]) => after.files.get(n) !== b);
   // Отчёт проверок относится к прежнему тексту. Если дальше прогон или проверка прервутся (потолок,
   // занятая подписка), следующий такт обязан начать с них, а не снять тему и не править по старым замечаниям.
   deps.db
@@ -444,7 +481,9 @@ export function revisionsDone(db: Db, id: number): number {
  */
 export async function finish(deps: GateDeps, draft: Draft, slug: string): Promise<boolean> {
   // Код не прошёл стенд в прошлый раз: стенд могли починить с тех пор, а правка текста его не перезапустит.
-  if (!standOk(draft.dir)) {
+  // Запускать нечего (нет run.sh) — стенд не поможет, сразу правка: раньше такая тема стояла молча.
+  const { files } = parseArticle(readFileSync(draftPaths(draft.dir, slug).html, "utf8"));
+  if (!standOk(draft.dir) && !runProblem(files)) {
     if (!(await standAligned(deps, draft, slug))) return false;
     if ((await gate(deps, draft, slug)).ok) return true;
   }

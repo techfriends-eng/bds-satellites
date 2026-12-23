@@ -40,8 +40,8 @@ import {
   TIMER_COMMANDS,
   weekSpent,
 } from "./llm/client.ts";
-import { postGone, publishDraft, trashPost, unschedulePost } from "./publish/wp.ts";
-import { relink } from "./publish/relink.ts";
+import { postGone, postSnapshot, publishDraft, trashPost, unschedulePost } from "./publish/wp.ts";
+import { relink, writeSeen } from "./publish/relink.ts";
 import { manualPath, mediumFeedUrl } from "./research/source.ts";
 import { pick, score } from "./select/rank.ts";
 import { prefilter } from "./select/prefilter.ts";
@@ -160,6 +160,8 @@ type Ctx = {
   ids?: number[];
   /** `--force`: ручная доработка темы с выбранным потолком правок. Ставит только автор. */
   force?: boolean;
+  /** `sat publish <id> --force`: заменить правки автора в WP версией конвейера. */
+  overwrite?: boolean;
   /** Превью, что не вышло в этом прогоне: второй проход visuals за него не платит. */
   previewFailed: Set<number>;
   stateDir: string;
@@ -234,6 +236,7 @@ function drafts(db: Db, statuses: string[], ids?: number[]) {
     dir: string;
     wp_post_id: number | null;
     wp_status: string | null;
+    wp_seen: string | null;
     status: string;
   }[];
   return ids?.length ? rows.filter((r) => ids.includes(r.candidate_id)) : rows;
@@ -350,7 +353,7 @@ export function forgetDeletedPost(db: Db, draftId: number): boolean {
   return (
     db
       .prepare(
-        "UPDATE drafts SET wp_post_id = NULL, wp_url = NULL, wp_status = NULL WHERE id = ? AND wp_status = 'deleted'",
+        "UPDATE drafts SET wp_post_id = NULL, wp_url = NULL, wp_status = NULL, wp_seen = NULL WHERE id = ? AND wp_status = 'deleted'",
       )
       .run(draftId).changes > 0
   );
@@ -773,8 +776,10 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
     }
   },
   async publish(ctx) {
-    const wp = createWp({ baseUrl: readSecret("WP_URL") });
+    const baseUrl = readSecret("WP_URL");
+    const wp = createWp({ baseUrl });
     const creds = { username: readSecret("WP_USER"), appPassword: readSecret("WP_APP_PASSWORD") };
+    const snapshot = (id: number) => postSnapshot(baseUrl, creds, id);
     const styleFailures = (dir: string, slug: string) =>
       lint(ctx.gateDeps.lintPy, dir, slug, ctx.cfg.domain, slug).style;
     const busy = { dates: null as string[] | null };
@@ -793,13 +798,25 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
           }
         }
         const res = await publishDraft(
-          { db: ctx.db, cfg: ctx.cfg, wp, creds, styleFailures, busy },
+          {
+            db: ctx.db,
+            cfg: ctx.cfg,
+            wp,
+            creds,
+            styleFailures,
+            busy,
+            snapshot,
+            overwrite: ctx.overwrite,
+          },
           d,
           slugOf(d.dir),
         );
         if ("held" in res) {
           const list = (ctx.journal.stats.gate_held ??= []) as unknown[];
           list.push({ id: d.candidate_id, reason: res.held });
+        } else if ("edited" in res) {
+          const list = (ctx.journal.stats.author_edited ??= []) as unknown[];
+          list.push({ id: d.candidate_id, post: d.wp_post_id, reason: res.edited });
         } else if ("gone" in res) {
           const list = (ctx.journal.stats.wp_gone ??= []) as unknown[];
           list.push({ id: d.candidate_id, reason: res.gone });
@@ -865,7 +882,13 @@ async function relinkCommand(
       raw: (id) => wp.rawContent(id, creds),
       // без title toolkit (0.16.1+) не трогает заголовок
       write: async (id, html) => {
-        await wp.updateEntry(id, { contentHtml: html }, creds);
+        await writeSeen(
+          db,
+          (post) => postSnapshot(baseUrl, creds, post),
+          async () => void (await wp.updateEntry(id, { contentHtml: html }, creds)),
+          id,
+          html,
+        );
       },
     },
     apply,
@@ -1066,6 +1089,7 @@ export async function main(argv: string[]): Promise<number> {
     journal,
     ids,
     force: rest.includes("--force"),
+    overwrite: command === "publish" && ids.length > 0 && rest.includes("--force"),
     stateDir,
     advanced: command === "tick" ? new Set() : null,
     draftsDir: join(stateDir, "drafts"),

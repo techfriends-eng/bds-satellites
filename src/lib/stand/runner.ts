@@ -59,6 +59,13 @@ export function badNames(files: Map<string, string>): string[] {
   return [...files.keys()].filter((n) => !SAFE_NAME.test(n) || normalize(n).startsWith(".."));
 }
 
+/** Почему набор файлов нельзя запустить: нет run.sh или негодные имена. null — запускать можно. */
+export function runProblem(files: Map<string, string>): string | null {
+  const bad = badNames(files);
+  if (bad.length) return `плохие имена файлов: ${bad.join(", ")}`;
+  return files.has("run.sh") ? null : "нет блока run.sh";
+}
+
 const CLEANUP_IMAGE = "busybox:1.37.0";
 
 /**
