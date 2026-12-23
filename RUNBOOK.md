@@ -225,7 +225,8 @@ SAT_SITE_DIR=../bds-sat-kafka SAT_STATE_DIR=/tmp/sat scripts/sat.mjs collect   #
 на подключение и снимает его вместе с контейнерами. Между вызовами остаются образы и слои сборок. Docker, rootlesskit и node
 на progon уже есть, их ставят attestor BigDataSchool и `stand_progon_bootstrap.sh`.
 
-1. auto08, ключ входа и ключ AWS пользователя сайта (права только Start и Describe этого инстанса):
+1. auto08, ключ входа и ключ AWS пользователя сайта (IAM `bds-sat-progon-start`: включить только progon, видеть состояние серверов региона.
+   Ключ `ec2-scheduler` с wsa100 не брать, он умеет и выключать):
 
 ```sh
 sudo -u bds-sat-<site> ssh-keygen -q -t ed25519 -N '' -C 'bds-sat-<site>@auto08' -f /var/lib/bds-sat-<site>/.ssh/progon
@@ -233,7 +234,9 @@ sudo -u bds-sat-<site> ssh-keygen -q -t ed25519 -N '' -C 'bds-sat-<site>@auto08'
 # known_hosts: ключ хоста progon сверить с тем, что знает wsa100
 ```
 
-2. wsa100, progon включён: `ops/deploy-stand.sh <site> <файл .pub>`, затем `stand-check.sh <site>` на progon: все пробы
+2. progon, остатки ADR 0007: `id bds-sat-<site>` должен ответить «no such user» или одной своей группой. Иначе убрать группу
+   `docker` (`sudo gpasswd -d bds-sat-<site> docker`), старые `/opt/bds-sat-<site>` и `~bds-sat-<site>/.ssh/*` в архив.
+   Затем с wsa100, progon включён: `ops/deploy-stand.sh <site> <файл .pub>`, затем `stand-check.sh <site>` на progon: все пробы
    «закрыто», после вызова пусто, код 0. Место: `df -h /var/lib`, до 20 ГБ образов на сайт.
 3. auto08, в `/etc/bds-sat-<site>.env` (копия до правки): `SAT_STAND_HOST`, `SAT_STAND_UP`, `PROGON_ID`, `PROGON_REGION`
    (`deploy/bds-sat.env.example`), затем `ops/selfcheck.sh` и один такт со стендом. Начать с одного сайта.
@@ -275,7 +278,7 @@ Docker или systemd.
 | `хост стенда: код 1: connect ENOENT` или `ECONNREFUSED` на `/run/bds-sat-<site>-stand.sock` | сокет стенда на progon не поднят | на progon `sudo systemctl start bds-sat-<site>-stand.socket`, затем `stand-check.sh <site>`. Срочно нужен такт: откат из §10 |
 | `договор стенда …, в запросе …` | изменились оболочки в `ops/`, progon не обновлён | `ops/deploy-stand.sh <site>` (§6) |
 | `не включился хост стенда: …` | нет прав AWS, или progon включён, а ssh не отвечает | проверить `stand_progon.sh status` с wsa100; включён и молчит: выключить и повторить такт |
-| `stats.stand_waiting` в журнале | на progon дольше 20 минут шёл чужой прогон | ничего: следующий такт повторит. Каждый такт подряд: развести расписание |
+| `stats.stand_waiting` в журнале | на progon дольше 20 минут шёл чужой прогон | ничего: следующий такт повторит. Три такта подряд: причина в записи. «Замок занят»: развести расписание. «Чужие контейнеры» или «прошлый вызов ещё идёт»: на progon `pgrep -a containerd-shim` и `systemctl list-units 'bds-sat-*-stand@*'`, найти зависший прогон |
 | `run.json` или проверка `code_ran`: «нет блока run.sh», «плохие имена файлов: …» | в черновике нет блока `run.sh` или имя файла негодное (kafka 596, spark 462/520/627, python 1848, ночь 12.12) | ничего: тема сама идёт в правку, которая добавляет `run.sh`; не вышло за `gates.maxRevisionsTotal` правок, снимается (`stats.dropped`). До этой версии стояла молча |
 | `stats.author_edited` в журнале | пост в WP правил человек (или снял с расписания, отправил в корзину), конвейер его больше не обновляет | ничего, если правки нужны; правок не было или вернуть версию конвейера (правки пропадут, останутся в ревизиях WP) — `sat publish <id> --force`. Пост в корзине: `sat rework <id> --force` создаст новый |
 | `run.json` warning «из run.sh убран запуск X» | `run.sh` звал файл, у которого есть своё место вывода; раньше файл шёл дважды и данные удваивались (kafka 659: 26 → 52) | ничего: с v0.1.64 раннер убирает такую строку, файл идёт один раз после `run.sh`; правило — `style/sat-delta.md`, «Код и стенд» |

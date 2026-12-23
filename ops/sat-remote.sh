@@ -11,4 +11,16 @@ if [ -e "${SAT_STOPPING:-/run/progon-idle.stopping}" ]; then
   exit 255
 fi
 [ "${SSH_ORIGINAL_COMMAND:-}" != ping ] || { echo "стенд отвечает"; exit 0; }
+# Прошлый вызов сайта ещё жив: заканчивает уборку или остался после обрыва связи. Сокет второго не примет и молча закроет
+# соединение, поэтому короткое ожидание, затем «занято», а не ошибка.
+prev() { [ -n "$(systemctl list-units --no-legend --state=active,activating,deactivating "$(id -un)-stand@*.service" 2>/dev/null)" ]; }
+wait_s=${SAT_PREV_WAIT:-90}
+while prev; do
+  if [ "$SECONDS" -ge "$wait_s" ]; then
+    cat >/dev/null
+    printf '{"ok":false,"error":"прошлый вызов стенда ещё идёт","busy":true}'
+    exit 0
+  fi
+  sleep 2
+done
 exec node "$here/stand/client.mjs" "/run/$(id -un)-stand.sock"

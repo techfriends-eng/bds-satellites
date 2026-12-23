@@ -646,12 +646,19 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
     if (paywalled.length) journal.stats.medium_paywall = paywalled;
   },
   async stand(ctx) {
+    let busy: StandBusy | undefined;
     for (const d of drafts(ctx.db, ["drafted"], ctx.ids)) {
+      // Очередь на стенд ждут один раз за шаг: каждая следующая тема стояла бы в ней ещё до 20 минут.
+      if (busy) {
+        errorOf(ctx, "stand", d.candidate_id, busy);
+        continue;
+      }
       if (!stepAllowed(ctx, d.candidate_id)) continue;
       ctx.journal.touch(d.candidate_id);
       try {
         await checkDraft(ctx.gateDeps, d, slugOf(d.dir));
       } catch (err) {
+        if (err instanceof StandBusy) busy = err;
         errorOf(ctx, "stand", d.candidate_id, err);
       }
     }
@@ -1020,7 +1027,6 @@ async function brandCheck(): Promise<number> {
 
 export async function main(argv: string[]): Promise<number> {
   const [command = "run", ...rest] = argv;
-  // Сторона хоста стенда (ADR 0007, ops/sat-remote.sh): без конфига сайта, состояния и секретов.
   if (command === "brand-suggest") return brandSuggest(rest);
   if (command === "brand-check") return brandCheck();
   if (command === "mode") {

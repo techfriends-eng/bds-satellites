@@ -32,6 +32,8 @@ id "$U" >/dev/null 2>&1 || useradd --system --user-group --add-subids-for-system
 for u in "$SU" "$U"; do
   [ "$(id -nG "$u")" = "$u" ] || { echo "$u состоит в лишних группах: $(id -nG "$u")" >&2; exit 1; }
 done
+# sshd ищет ключи в доме из passwd: у пользователя, оставшегося от прежней схемы, он мог быть другим.
+[ "$(getent passwd "$SU" | cut -d: -f6)" = "/var/lib/$SU" ] || { echo "дом $SU не /var/lib/$SU" >&2; exit 1; }
 for f in /etc/subuid /etc/subgid; do
   grep -q "^$U:" "$f" || { echo "нет диапазона $U в $f" >&2; exit 1; }
 done
@@ -62,7 +64,7 @@ systemctl enable --now "$U.socket"
 
 # Дом и ключи принадлежат root: пользователь входа не может ни добавить себе ключ, ни снять принудительную команду.
 if [ -n "$key" ]; then
-  install -d -m 755 "/var/lib/$SU" "/var/lib/$SU/.ssh"
+  install -d -o root -g root -m 755 "/var/lib/$SU" "/var/lib/$SU/.ssh"
   printf 'restrict,command="%s" %s\n' "$DEST/sat-remote.sh" "$key" | install -m 644 /dev/stdin "/var/lib/$SU/.ssh/authorized_keys"
 fi
 echo "готово: /run/$U.sock, коммит $(cat "$DEST/COMMIT"). Дальше: sudo $DEST/stand-check.sh $site"

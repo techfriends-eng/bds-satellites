@@ -57,6 +57,17 @@ jobs:
           sleep 1; start=$SECONDS
           sudo -u bds-sat-ci /opt/bds-sat-stand/sat-remote.sh <<<'{}' | tee /dev/stderr | grep -q 'договор стенда'
           [ $((SECONDS - start)) -ge 15 ]
+      - name: чужой контейнер стенд ждёт без замка, второй вызов сайта получает «занято»
+        run: |
+          id=$(sudo docker run -d busybox:1.37.0 sleep 300)
+          sudo -u bds-sat-ci /opt/bds-sat-stand/sat-remote.sh <<<'{}' >/tmp/first &
+          first=$!
+          sleep 5
+          sudo timeout 15 flock /run/bds-sat-attest/run.lock true
+          sudo -u bds-sat-ci env SAT_PREV_WAIT=4 /opt/bds-sat-stand/sat-remote.sh <<<'{}' | tee /dev/stderr | grep -q '"busy":true'
+          sudo docker rm -f "$id" >/dev/null
+          wait "$first"
+          tee /dev/stderr </tmp/first | grep -q 'договор стенда'
       - name: проверка ловит открытый стенд
         run: |
           sudo chmod 755 /etc/bds-attest

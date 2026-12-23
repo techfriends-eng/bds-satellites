@@ -26,10 +26,14 @@ export HOME=/tmp/home XDG_RUNTIME_DIR="$RUNTIME_DIRECTORY" DOCKER_HOST="unix://$
 # Один прогон на весь progon. Замок тот же, что держит attestor статей BigDataSchool на время задания: стороны ждут
 # друг друга, а сайты между собой. Attestor открывает файл сам, здесь хватает чтения.
 exec 9<"$ATTEST_LOCK" || refuse "нет замка $ATTEST_LOCK, нужен ops/stand-setup.sh"
-flock -w "$WAIT_S" 9 || busy "стенд занят другим прогоном"
-# Прогон BigDataSchool по ssh замка не берёт, его видно по процессам и контейнерам: своих сейчас ещё нет.
-while pgrep -x containerd-shim >/dev/null || pgrep -f 'selfcheck\.(py|sh)' >/dev/null; do
-  [ "$SECONDS" -lt "$WAIT_S" ] || busy "на progon идёт чужой прогон"
+while :; do
+  left=$((WAIT_S - SECONDS))
+  [ "$left" -gt 0 ] || busy "на progon чужие контейнеры или selfcheck: containerd-shim $(pgrep -cx containerd-shim || true)"
+  flock -w "$left" 9 || busy "замок стенда занят другим прогоном"
+  # Прогон BigDataSchool по ssh замка не берёт, его видно по процессам и контейнерам: своих сейчас ещё нет.
+  pgrep -x containerd-shim >/dev/null || pgrep -f 'selfcheck\.(py|sh)' >/dev/null || break
+  # Ждём без замка, иначе attestor терял бы на этом своё время.
+  flock -u 9
   sleep 10
 done
 

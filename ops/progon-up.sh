@@ -2,12 +2,13 @@
 # Включить progon (ADR 0010). Зовёт конвейер на auto08 через SAT_STAND_UP, когда стенд ответил кодом 255: хост выключен
 # или гаснет. Логика та же, что у bds-wiki-articles/stand_progon.sh up. Выключает progon его сторож простоя.
 # Окружение (/etc/bds-sat-<site>.env): PROGON_ID, PROGON_REGION (eu-north-1), SAT_STAND_HOST (алиас ssh).
-# Ключ AWS — профиль пользователя сайта, права только ec2:StartInstances и ec2:DescribeInstances на этот инстанс.
+# Ключ AWS — профиль пользователя сайта (IAM bds-sat-progon-start): включить только progon и видеть состояние серверов.
 set -euo pipefail
 : "${PROGON_ID:?нет PROGON_ID}" "${SAT_STAND_HOST:?нет SAT_STAND_HOST}"
 region=${PROGON_REGION:-eu-north-1}
-# Меньше 10 минут, после которых конвейер убивает скрипт (shellUp).
-limit=${PROGON_UP_TIMEOUT:-510} pause=${PROGON_UP_PAUSE:-5}
+# Срок сверяется в начале витка, виток длится до 200 с. Вместе меньше 10 минут, после которых конвейер убивает скрипт
+# (shellUp) и причина теряется.
+limit=${PROGON_UP_TIMEOUT:-380} pause=${PROGON_UP_PAUSE:-5}
 command -v aws >/dev/null || { echo "нет AWS CLI" >&2; exit 2; }
 
 ec2() { timeout -k 5 60 aws ec2 "$@" --region "$region" --instance-ids "$PROGON_ID"; }
