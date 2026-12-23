@@ -116,3 +116,48 @@ test("пароль sat_radar не попадает в аргументы ком�
   assert.match(s.read("argv"), /^psql postgresql:\/\/sat_radar@127\.0\.0\.1:5432\/sat /m);
   assert.doesNotMatch(s.read("argv") + r.out, /radarsecret/);
 });
+
+/** Сторож базы sat, как его подключает check.sh: `source` при готовых note и grade; `psql` подставной. */
+function satChecks(psql: string) {
+  const s = stand({ sudo: 'shift 2; exec "$@"', psql });
+  writeFileSync(
+    join(s.fix, "host.sh"),
+    `note() { echo "$1|$2|$3"; }
+grade() { [[ $1 =~ ^[0-9]+$ ]] || { echo warn; return; }; if (( $1 >= $3 )); then echo crit; elif (( $1 >= $2 )); then echo warn; else echo ok; fi; }
+load() { . "$1"; }
+load "${join(OPS, "checks.d/bds-satellites.sh")}"
+echo дальше`,
+  );
+  const r = spawnSync("bash", [join(s.fix, "host.sh")], {
+    encoding: "utf8",
+    timeout: 15_000,
+    env: {
+      ...process.env,
+      PATH: `${join(s.fix, "bin")}:${process.env.PATH}`,
+      MONITORING_DB_TIMEOUT: "1",
+    },
+  });
+  return r.stdout.trim().split("\n");
+}
+
+const SAT_ROWS = `case "$*" in
+  *"distinct on"*) printf 'kafka|2026-12-23 10:00|\\nspark|2026-12-23 10:00|нет сети\\n' ;;
+  *"from sat.runs"*) printf 'kafka|3\\nspark|51\\n' ;;`;
+
+test("сторож sat: возраст прогонов, последняя ошибка и застрявшие черновики", () => {
+  assert.deepEqual(satChecks(`${SAT_ROWS}\n  *) echo 4 ;;\nesac`), [
+    "sat_run:kafka|ok|3 ч назад",
+    "sat_run:spark|crit|51 ч назад",
+    "sat_last:kafka|ok|последний прогон 2026-12-23 10:00 без ошибки",
+    "sat_last:spark|warn|последний прогон 2026-12-23 10:00 с ошибкой: нет сети",
+    "sat_stuck|warn|4 черновиков без прохода проверок > 14 сут",
+    "дальше",
+  ]);
+});
+
+test("сторож sat: база зависла или отказала на любом запросе — sat_db crit, остальные проверки идут", () => {
+  const down = ["sat_db|crit|база sat недоступна или не отвечает", "дальше"];
+  assert.deepEqual(satChecks("exec sleep 60"), down);
+  assert.deepEqual(satChecks(`${SAT_ROWS}\n  *) exec sleep 60 ;;\nesac`), down);
+  assert.deepEqual(satChecks(`${SAT_ROWS}\n  *) exit 1 ;;\nesac`), down);
+});

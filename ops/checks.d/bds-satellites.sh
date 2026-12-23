@@ -6,7 +6,11 @@
 # Тишина — сбой (handbook standards/08 M8): пропущенный прогон изнутри не виден — его видит только
 # этот сторож снаружи.
 
-psql_sat() { sudo -u postgres psql -qtAX -d sat "$@"; }
+# Предел времени на запрос — свой и у базы: зависшая sat иначе держит весь check.sh, а с ним тревоги всех проектов.
+psql_sat() { # [ключи psql...] <запрос>
+  timeout -k 5 "${MONITORING_DB_TIMEOUT:-20}" sudo -u postgres psql -qtAX -v ON_ERROR_STOP=1 -d sat \
+    -c "set statement_timeout = '15s'" "${@:1:$#-1}" -c "${!#}" 2>/dev/null
+}
 
 # Где смотреть лог такта. Сайты kafka, spark, python — юниты systemd на auto08 (ADR 0007/0008, не progon);
 # bds (сборщик предложений bds-offers) — cron на auto08 с логом в файле, юнита у него нет.
@@ -25,8 +29,20 @@ sat_log_hint() { # <site> <строк>
   fi
 }
 
-if ! psql_sat -c 'select 1' >/dev/null 2>&1; then
-  note sat_db crit "база sat недоступна" "sudo -u postgres psql -d sat -c '\\dt sat.*'"
+# Все запросы заранее и до первого сбоя: пустой ответ зависшей базы выглядел бы как «застрявших статей нет».
+if ! {
+  sat_runs=$(psql_sat -F'|' "
+    select site, round(extract(epoch from now() - max(finished_at)) / 3600)::int
+      from sat.runs where error is null group by site order by site") &&
+    sat_last=$(psql_sat -F'|' "
+    select distinct on (site) site,
+           to_char(finished_at at time zone 'Europe/Moscow', 'YYYY-MM-DD HH24:MI'),
+           coalesce(replace(replace(error, '|', '/'), E'\n', ' '), '')
+      from sat.runs order by site, finished_at desc") &&
+    sat_stuck=$(psql_sat "select count(*) from sat.articles
+      where status in ('gate_failed', 'run_failed') and updated_at < now() - interval '14 days'")
+}; then
+  note sat_db crit "база sat недоступна или не отвечает" "sudo -u postgres psql -d sat -c '\\dt sat.*'"
   return 0
 fi
 
@@ -38,9 +54,7 @@ while IFS='|' read -r site age_h; do
   [ -n "$site" ] || continue
   note "sat_run:$site" "$(grade "$age_h" 26 50)" "${age_h} ч назад" \
     "$(sat_log_hint "$site" 50)"
-done < <(psql_sat -F'|' -c "
-  select site, round(extract(epoch from now() - max(finished_at)) / 3600)::int
-    from sat.runs where error is null group by site order by site")
+done <<<"$sat_runs"
 
 # Последний прогон сайта закончился ошибкой: сообщаем сразу, не дожидаясь порога давности sat_run.
 # Дополняет OnFailure юнитов на auto08: смотрит журнал, поэтому видит и такт bds из cron, у которого юнита нет.
@@ -52,15 +66,9 @@ while IFS='|' read -r site at err; do
   else
     note "sat_last:$site" ok "последний прогон $at без ошибки"
   fi
-done < <(psql_sat -F'|' -c "
-  select distinct on (site) site,
-         to_char(finished_at at time zone 'Europe/Moscow', 'YYYY-MM-DD HH24:MI'),
-         coalesce(replace(replace(error, '|', '/'), E'\n', ' '), '')
-    from sat.runs order by site, finished_at desc")
+done <<<"$sat_last"
 
 # Статьи, которые проверки отклонили два прогона подряд и дольше 14 суток лежат черновиками:
 # конвейер работает, а на сайт ничего не выходит.
-stuck=$(psql_sat -c "select count(*) from sat.articles
-  where status in ('gate_failed', 'run_failed') and updated_at < now() - interval '14 days'")
-note sat_stuck "$(grade "${stuck:-0}" 3 8)" "${stuck:-0} черновиков без прохода проверок > 14 сут" \
+note sat_stuck "$(grade "$sat_stuck" 3 8)" "$sat_stuck черновиков без прохода проверок > 14 сут" \
   "BDS Хаб, раздел «Спутники»"
