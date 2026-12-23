@@ -551,13 +551,16 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
     } catch (err) {
       journal.stats.bds_error = (err as Error).message.slice(0, 200); // индекс доберётся в следующий раз
     }
-    journal.stats.bds = markBds(db);
+    const onBds = markBds(db);
+    journal.stats.bds = onBds;
     const radar = await pgQuery(optionalSecret("STACKRADAR_RO_URL"));
     if (radar) {
       try {
-        journal.stats.radar = await markRadar(db, async () =>
+        const marked = await markRadar(db, async () =>
           ((await radar(TAKEN_SQL, [])) as { rows: { url: string }[] }).rows.map((r) => r.url),
         );
+        journal.stats.radar = marked.radar;
+        journal.stats.bds = onBds + marked.bds;
       } catch (err) {
         journal.stats.radar_error = (err as Error).message.slice(0, 200);
       }

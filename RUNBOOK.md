@@ -108,7 +108,8 @@ supan8n недоступен — план и статья идут без фра
 не добираются). Таблицу и роль `sat_radar` ставит `ops/bds_offers_setup.sh` (автор, с wsa100). Очередь:
 `sudo -u postgres psql -d sat -c "select id, site, status, score_relevance, score_depth, left(title,60) from sat.bds_offers order by offered_at desc limit 20"`.
 Статус `taken` («занято»): bigdataschool.ru сослался на материал раньше решения по карточке. Ставит его отбор любого
-сайта (`stats.bds_offers.taken`), тема не достаётся никому. `expired` для этого не годится: он отдаёт тему спутнику.
+сайта (`stats.bds_offers.taken`), тема не достаётся никому. Одобренную (`approved`) и занятую тему снимает у себя каждый
+сайт, с любой своей оценкой, и ниже порога предложений тоже (`stats.bds_offers.bds`). `expired` для этого не годится: он отдаёт тему спутнику.
 Включается один раз и последним, `bash /home/ubuntu/work/bds-satellites/ops/bds_offers_taken.sh` с wsa100, когда на
 auto08 уже стоят этот пакет на всех сайтах и в bds-offers, вид `flow.snapshot` из bds-overseer и Stack Radar. До
 этого в сводке `stats.bds_offers.taken_error`, остальное работает. Откат — тот же скрипт с `rollback`,
