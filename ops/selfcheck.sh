@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Готовность окружения сайта-спутника на auto08 (ADR 0007, 0008). Выход 0 — всё готово. Запуск от пользователя сайта:
+# Готовность окружения сайта-спутника на auto08 (ADR 0007, 0010). Выход 0 — всё готово. Запуск от пользователя сайта:
 #   sudo -u bds-sat-<site> -H bash -lc 'set -a; . /etc/bds-sat-<site>.env; set +a; /opt/bds-sat-<site>/node_modules/bds-satellites/ops/selfcheck.sh'
 set -euo pipefail
 
@@ -36,17 +36,17 @@ TK="$PKG/node_modules/@techfriends-eng/toolkit"
 check "пин toolkit отстаёт не больше чем на 2 версии" bash "$TK/ops/pin_lag.sh" "$PKG/package.json"
 need=(SAT_SITE_DIR SAT_STATE_DIR OPENROUTER_API_KEY SAT_DB_URL)
 if [ "$mode" != offers ]; then
+  check "docker доступен" docker info
+  check "образ bds-sat-visuals:$(cat "$PKG/VERSION")" docker image inspect "bds-sat-visuals:$(cat "$PKG/VERSION")"
   if [ -n "${SAT_STAND_HOST:-}" ]; then
-    # Схема ADR 0007 (с ADR 0008 не используется, оставлена для отката): Docker и образ на хосте стенда, здесь —
-    # ssh до него. progon может спать: это не провал.
-    if ssh -o BatchMode=yes -o ConnectTimeout=10 "$SAT_STAND_HOST" sat-remote </dev/null >/dev/null 2>&1; then
+    # Код статьи идёт на progon (ADR 0010). progon обычно спит: это не провал.
+    if ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$SAT_STAND_HOST" ping >/dev/null 2>&1; then
       echo "OK   хост стенда $SAT_STAND_HOST"
     else
       echo "INFO хост стенда $SAT_STAND_HOST не отвечает (выключен?), его включит SAT_STAND_UP на шаге"
     fi
-  else
-    check "docker доступен" docker info
-    check "образ bds-sat-visuals:$(cat "$PKG/VERSION")" docker image inspect "bds-sat-visuals:$(cat "$PKG/VERSION")"
+    check "SAT_STAND_UP запускается" test -x "${SAT_STAND_UP:-/nonexistent}"
+    need+=(PROGON_ID)
   fi
   need+=(WP_URL WP_USER WP_APP_PASSWORD)
 fi

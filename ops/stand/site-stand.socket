@@ -1,0 +1,14 @@
+# ADR 0010. Ставит ops/stand-setup.sh; __SITE__ подставляет он же.
+[Unit]
+Description=bds-sat-__SITE__: стенд от отдельного пользователя
+
+[Socket]
+ListenStream=/run/bds-sat-__SITE__-stand.sock
+SocketUser=root
+SocketGroup=bds-sat-__SITE__
+SocketMode=0660
+Accept=yes
+MaxConnections=1
+
+[Install]
+WantedBy=sockets.target

@@ -21,7 +21,7 @@ flowchart LR
   sat -. FDW .-> hub[BDS Хаб]
 ```
 
-Схема шагов конвейера — RUNBOOK bds-satellites §2. На progon сайт не ходит (bds-satellites ADR 0008).
+Схема шагов конвейера — RUNBOOK bds-satellites §2. На progon запускается только код статьи (bds-satellites ADR 0010).
 
 ## 3. Карта файлов на хосте (auto08)
 
@@ -29,7 +29,7 @@ flowchart LR
 |---|---|
 | `/opt/bds-sat-__SITE__` | клон репо, владелец `bds-sat-__SITE__`; пакет — `node_modules/bds-satellites` |
 | `/etc/bds-sat-__SITE__.env` | секреты, `640 root:bds-sat-__SITE__` |
-| `/var/lib/bds-sat-__SITE__/` | состояние: `state.db`, `drafts/<slug>/`, `runs/` (прогоны стенда, `SAT_STAND_BASE`), `PAUSE` |
+| `/var/lib/bds-sat-__SITE__/` | состояние: `state.db`, `drafts/<slug>/`, `runs/` (прогоны стенда, только без `SAT_STAND_HOST`), `PAUSE` |
 | образ Docker `bds-sat-visuals:<версия>` | схемы и превью; общий для сайтов, собирает деплой (§6) |
 | `/var/lib/bds-sat-__SITE__/.ssh/` | read-only deploy keys: репо сайта, bds-satellites |
 | `/etc/systemd/system/bds-sat-__SITE__.{service,timer}` | из `deploy/` |
@@ -47,9 +47,9 @@ stack-radar §5). Бэкап: `state.db` восстановим заново (п
 
 ## 6. Деплой
 
-Сайт живёт на auto08 (bds-satellites ADR 0007): код, секреты, состояние и таймер. С 2026-12-18 там же идут
-стенд и картинки (ADR 0008): в `/etc/bds-sat-__SITE__.env` нет `SAT_STAND_HOST`, образ `bds-sat-visuals:<версия>`
-собирает тот же деплой. На progon сайт не ходит, отдельного деплоя стенда нет.
+Сайт живёт на auto08 (bds-satellites ADR 0007): код, секреты, состояние и таймер. Там же рисуются
+схемы и превью, образ `bds-sat-visuals:<версия>` собирает тот же деплой. Код статьи идёт на progon (`SAT_STAND_HOST`,
+bds-satellites ADR 0010), отдельный деплой туда при подъёме пакета не нужен.
 
 Деплой — `ops_run deploy-bds-sat-__SITE__` в ops-MCP auto08, если действие заведено (есть у kafka), иначе по ssh с wsa100:
 
@@ -58,8 +58,8 @@ ssh auto08 'sudo -u bds-sat-__SITE__ -H bash -lc "cd /opt/bds-sat-__SITE__ && no
 ```
 
 Отказ при грязном дереве или без fast-forward. Откат: `git checkout <тег>` в `/opt/bds-sat-__SITE__`,
-`npm install`. Подъём версии пакета — правка тега в `package.json` отдельным коммитом. Возврат стенда на
-progon — bds-satellites ADR 0008 п. 5.
+`npm install`. Подъём версии пакета — правка тега в `package.json` отдельным коммитом. Стенд на progon и его
+откат — RUNBOOK bds-satellites §10.
 
 **SEO в WordPress (ToDo 99).** Метки из Keywords пишутся всегда (`publish.tags: true` по умолчанию). Поля Yoast
 пишутся только при `publish.seoMeta: true` и только после установки mu-плагина на сайт:
@@ -99,7 +99,7 @@ ssh auto08 'systemctl is-active bds-sat-__SITE__; journalctl -u bds-sat-__SITE__
 ## 10. Новый хост
 
 `ops/install-site.sh` на auto08 (пользователь в группе `docker`, ключи, клон, env, юниты) → заполнить env,
-`SAT_STAND_HOST` не задавать → §6 → §9.
+стенд на progon (RUNBOOK bds-satellites §10) → §6 → §9.
 
 ## 11. Аварии
 

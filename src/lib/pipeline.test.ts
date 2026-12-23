@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { BudgetExceeded } from "./llm/client.ts";
 import { parseSiteConfig } from "./config/site.ts";
 import {
+  errorOf,
   acceptLive,
   syncLive,
   sweepExhausted,
@@ -20,6 +21,7 @@ import {
   OFFER_STEPS,
   type Step,
 } from "./pipeline.ts";
+import { StandBusy } from "./remote/remote.ts";
 import { openState } from "./store/db.ts";
 
 async function play(failAt: Step, err: Error): Promise<{ done: Step[]; error: string | null }> {
@@ -436,4 +438,14 @@ test("rework --force: пост удалён или в корзине — отв�
     dr.run(Number(ins.run("h3", "u3").lastInsertRowid), 9227, "trash").lastInsertRowid,
   );
   assert.equal(await returnPost(db, draft(d3), at("publish")), "live");
+});
+
+test("занятый стенд не ошибка: тема ждёт в stand_waiting, такт выходит с 0", () => {
+  const journal = { stats: {} as Record<string, unknown> };
+  errorOf({ journal }, "stand", 7, new StandBusy("хост стенда: стенд занят"));
+  assert.deepEqual(Object.entries(journal.stats), [
+    ["stand_waiting", ["stand 7: хост стенда: стенд занят"]],
+  ]);
+  errorOf({ journal }, "stand", 8, new Error("упал"));
+  assert.deepEqual(journal.stats.errors, ["stand 8: упал"]);
 });

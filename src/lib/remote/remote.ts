@@ -1,73 +1,28 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { badNames, runStand, shellExec, type Exec, type RunResults } from "../stand/runner.ts";
-import { dockerCli, finalizePreview, renderScheme, type SchemeTheme } from "../visuals/render.ts";
+import { readFileSync } from "node:fs";
+import { extname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { shellExec, type RunResults, type StepResult } from "../stand/runner.ts";
+import type { Request, Response, StandRunner } from "../stand/serve.ts";
 
 /**
- * Шаги на Docker-хосте (ADR 0007). Конвейер живёт на auto08, а стенд и картинки идут на progon:
- * auto08 шлёт по ssh один JSON в stdin, progon (`ops/sat-remote.sh`, принудительная команда ключа
- * сайта) отвечает одним JSON в stdout. Секреты сайта на progon не нужны: код статьи, схемы и
- * готовый файл модели приходят в запросе.
+ * Прогон кода статьи на progon (ADR 0010). Конвейер, схемы и превью остаются на auto08; туда уходит только код.
+ * auto08 шлёт по ssh один JSON в stdin, принудительная команда ключа сайта (`ops/sat-remote.sh`) передаёт его стенду,
+ * стенд (`ops/sat-stand.sh`) отвечает одним JSON в stdout. Секретов сайта на progon нет.
  *
- * Без SAT_STAND_HOST всё идёт локально, как до ADR 0007.
+ * Вместе с запросом едет и сам раннер, поэтому его версии на двух хостах не расходятся. На progon заранее стоят только
+ * оболочки из ops/, их договор с пакетом — номер PROTOCOL.
  */
-
-/** Прогон кода статьи: тот же контракт, что у runStand. */
-export type StandRunner = (
-  project: string,
-  files: Map<string, string>,
-  outputs: string[],
-  pyRun: string,
-) => RunResults;
-
-/** Картинки в каталоге темы: схема из Mermaid и превью из файла модели (относительно dir). */
-export type Visuals = {
-  scheme(dir: string, file: string, mermaid: string, theme: SchemeTheme): void;
-  preview(dir: string, raw: string, file: string, background: string): void;
-};
-
-export type Request =
-  | {
-      v: string;
-      op: "stand";
-      project: string;
-      files: [string, string][];
-      outputs: string[];
-      pyRun: string;
-    }
-  | { v: string; op: "scheme"; file: string; mermaid: string; theme: SchemeTheme }
-  | { v: string; op: "preview"; raw: string; data: string; file: string; background: string };
-
-export type Response =
-  | { ok: true; results: RunResults }
-  | { ok: true; data: string }
-  | { ok: false; error: string };
-
-const PROJECT = /^sat-[a-z0-9]+-\d+$/;
-const IMAGE_FILE = /^[\w.-]+\.jpg$/;
-const RAW_FILE = /^\.work\/[\w.-]+\.(png|jpe?g|webp)$/;
-
-export function localStand(base: string, exec: Exec = shellExec): StandRunner {
-  return (project, files, outputs, pyRun) =>
-    runStand(join(base, project), project, files, outputs, exec, pyRun);
-}
-
-export function localVisuals(image: string, uid: string): Visuals {
-  return {
-    scheme: (dir, file, mermaid, theme) =>
-      renderScheme(dockerCli, image, dir, uid, file, mermaid, theme),
-    preview: (dir, raw, file, background) =>
-      finalizePreview(dockerCli, image, dir, uid, raw, file, background),
-  };
-}
+export const PROTOCOL = 1;
 
 /** Вызов на хосте стенда. Транспорт подменяется в тестах. */
 export type Transport = (input: string) => { rc: number; out: string; err: string };
 
-/** Стенд до 25 минут плюс починки: потолок одного вызова — час. */
-const CALL_TIMEOUT_MS = 60 * 60_000;
+/** Стенд занят статьёй другого сайта или BigDataSchool: шаг не упал, тема идёт следующим тактом. */
+export class StandBusy extends Error {}
+
+/** Потолок одного вызова у клиента: ожидание очереди на стенде, прогон и уборка (ops/stand/site-stand@.service). */
+export const CALL_TIMEOUT_MS = 80 * 60_000;
 
 export function sshTransport(host: string): Transport {
   return (input) => {
@@ -83,7 +38,7 @@ export function sshTransport(host: string): Transport {
         "-o",
         "ServerAliveCountMax=4",
         host,
-        "sat-remote",
+        "run",
       ],
       {
         input,
@@ -94,20 +49,55 @@ export function sshTransport(host: string): Transport {
       },
     );
     return {
-      rc: r.status ?? 255,
+      // Обрыв по нашему пределу — не «хост выключен»: включать и повторять ещё на час незачем.
+      rc: r.status ?? (r.error ? 1 : 255),
       out: r.stdout ?? "",
       err: (r.stderr ?? "") + (r.error?.message ?? ""),
     };
   };
 }
 
+/** Запрос вместе с раннером. Расширение своё: .js в сборке пакета, .ts при запуске из исходников. */
+export function envelope(request: Request): string {
+  const ext = extname(fileURLToPath(import.meta.url));
+  const files = Object.fromEntries(
+    ["runner", "serve"].map((name) => [
+      name + ext,
+      readFileSync(new URL(`../stand/${name}${ext}`, import.meta.url), "utf8"),
+    ]),
+  );
+  return JSON.stringify({ v: PROTOCOL, entry: `serve${ext}`, files, request });
+}
+
 /**
- * Хост стенда выключен (progon гасит сторож простоя): ssh вернёт 255. Тогда up (ops/progon-up.sh, AWS
- * start + ожидание ssh) и ещё одна попытка. Остальные ошибки — сразу наверх: шаг запишет их в журнал,
- * тема останется в своём статусе и пойдёт следующим тактом.
+ * Ответ стенда — чужие данные: код статьи и процесс, который собирает ответ, работают от одного пользователя.
+ * Берутся только ожидаемые файлы, у каждого — число и строка; остальное — отказ.
  */
-export function callRemote(transport: Transport, req: Request, up?: () => void): Response {
-  const input = JSON.stringify(req);
+export function standResults(raw: unknown, outputs: string[]): RunResults {
+  if (typeof raw !== "object" || raw === null) throw new Error("хост стенда: results не объект");
+  const allowed = new Set(["run.sh", "_down", ...outputs]);
+  const entries = Object.entries(raw).map(([name, step]): [string, StepResult] => {
+    const { rc, out, seconds } = (step ?? {}) as Record<string, unknown>;
+    if (
+      !allowed.has(name) ||
+      !Number.isInteger(rc) ||
+      typeof out !== "string" ||
+      !Number.isFinite(seconds)
+    )
+      throw new Error(`хост стенда: негодный результат ${JSON.stringify(name).slice(0, 80)}`);
+    return [name, { rc: rc as number, out, seconds: seconds as number }];
+  });
+  if (!entries.some(([name]) => name === "run.sh"))
+    throw new Error("хост стенда: в ответе нет результата run.sh");
+  return Object.fromEntries(entries);
+}
+
+/**
+ * Хост стенда выключен или гаснет (progon гасит сторож простоя): код 255 от ssh или от sat-remote.sh. Тогда up
+ * (ops/progon-up.sh, AWS start + ожидание ssh) и ещё одна попытка. Остальные ошибки — сразу наверх: шаг запишет их в
+ * журнал, тема останется в своём статусе и пойдёт следующим тактом.
+ */
+export function callRemote(transport: Transport, input: string, up?: () => void): RunResults {
   let r = transport(input);
   if (r.rc === 255 && up) {
     up();
@@ -116,58 +106,23 @@ export function callRemote(transport: Transport, req: Request, up?: () => void):
   if (r.rc !== 0) {
     throw new Error(`хост стенда: код ${r.rc}: ${(r.err || r.out).trim().slice(-500)}`);
   }
-  let res: Response;
+  let res: Response | null;
   try {
-    res = JSON.parse(r.out) as Response;
+    res = JSON.parse(r.out) as Response | null;
   } catch {
-    throw new Error(`хост стенда: ответ не JSON: ${r.out.trim().slice(-300)}`);
+    throw new Error(`хост стенда: ответ не JSON: ${(r.out.trim() || r.err.trim()).slice(-300)}`);
   }
-  if (!res.ok) throw new Error(`хост стенда: ${res.error}`);
-  return res;
+  if (res?.ok) return res.results;
+  const reason = `хост стенда: ${String(res?.error ?? "ответ без результата").slice(0, 500)}`;
+  throw res?.busy === true ? new StandBusy(reason) : new Error(reason);
 }
 
-export function remoteStand(version: string, transport: Transport, up?: () => void): StandRunner {
-  return (project, files, outputs, pyRun) => {
-    const res = callRemote(
-      transport,
-      { v: version, op: "stand", project, files: [...files], outputs, pyRun },
-      up,
+export function remoteStand(transport: Transport, up?: () => void): StandRunner {
+  return (project, files, outputs, pyRun) =>
+    standResults(
+      callRemote(transport, envelope({ project, files: [...files], outputs, pyRun }), up),
+      outputs,
     );
-    if (!("results" in res)) throw new Error("хост стенда: в ответе нет results");
-    return res.results;
-  };
-}
-
-export function remoteVisuals(version: string, transport: Transport, up?: () => void): Visuals {
-  const save = (dir: string, file: string, res: Response) => {
-    if (!("data" in res)) throw new Error("хост стенда: в ответе нет картинки");
-    writeFileSync(join(dir, file), Buffer.from(res.data, "base64"));
-  };
-  return {
-    scheme: (dir, file, mermaid, theme) =>
-      save(
-        dir,
-        file,
-        callRemote(transport, { v: version, op: "scheme", file, mermaid, theme }, up),
-      ),
-    preview: (dir, raw, file, background) =>
-      save(
-        dir,
-        file,
-        callRemote(
-          transport,
-          {
-            v: version,
-            op: "preview",
-            raw,
-            data: readFileSync(join(dir, raw)).toString("base64"),
-            file,
-            background,
-          },
-          up,
-        ),
-      ),
-  };
 }
 
 /** Включение хоста стенда: команда из SAT_STAND_UP (ops/progon-up.sh). Без неё — без включения. */
@@ -179,72 +134,8 @@ export function shellUp(cmd: string | undefined): (() => void) | undefined {
   };
 }
 
-export type ServeDeps = { version: string; base: string; stand?: StandRunner; visuals?: Visuals };
-
-/**
- * Сторона progon: разобрать запрос, проверить имена и версию, выполнить. Ответ всегда JSON, ошибка
- * тоже. Имена файлов и проекта проверяются здесь, а не на auto08: ключ сайта может прислать что угодно.
- */
-export function serve(input: string, deps: ServeDeps): Response {
-  let req: Request;
-  try {
-    req = JSON.parse(input) as Request;
-  } catch {
-    return { ok: false, error: "запрос не JSON" };
-  }
-  if (req.v !== deps.version) {
-    return {
-      ok: false,
-      error: `версия пакета: на хосте стенда ${deps.version}, в запросе ${req.v}; нужен деплой`,
-    };
-  }
-  try {
-    if (req.op === "stand") {
-      if (!PROJECT.test(req.project))
-        return { ok: false, error: `плохое имя проекта ${req.project}` };
-      const files = new Map(req.files);
-      const bad = badNames(files);
-      if (bad.length) return { ok: false, error: `плохие имена файлов: ${bad.join(", ")}` };
-      const stand = deps.stand ?? localStand(deps.base);
-      return { ok: true, results: stand(req.project, files, req.outputs, req.pyRun) };
-    }
-    if (req.op === "scheme" || req.op === "preview") {
-      if (!IMAGE_FILE.test(req.file))
-        return { ok: false, error: `плохое имя картинки ${req.file}` };
-      if (req.op === "preview" && !RAW_FILE.test(req.raw)) {
-        return { ok: false, error: `плохое имя файла модели ${req.raw}` };
-      }
-      mkdirSync(deps.base, { recursive: true });
-      const dir = mkdtempSync(join(deps.base, "visuals-"));
-      try {
-        const visuals = deps.visuals ?? localVisuals(`bds-sat-visuals:${deps.version}`, uid());
-        if (req.op === "scheme") {
-          visuals.scheme(dir, req.file, req.mermaid, req.theme);
-        } else {
-          mkdirSync(dirname(join(dir, req.raw)), { recursive: true });
-          writeFileSync(join(dir, req.raw), Buffer.from(req.data, "base64"));
-          visuals.preview(dir, req.raw, req.file, req.background);
-        }
-        return { ok: true, data: readFileSync(join(dir, req.file)).toString("base64") };
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    }
-    return { ok: false, error: `неизвестная операция ${(req as { op?: string }).op}` };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
-}
-
-function uid(): string {
-  return `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`;
-}
-
-/** `sat remote`: запрос из stdin, ответ в stdout. База стенда — SAT_STAND_BASE или каталог во tmp. */
-export function serveMain(version: string): number {
-  const input = readFileSync(0, "utf8");
-  const base = process.env.SAT_STAND_BASE ?? join(tmpdir(), "bds-sat-stand");
-  const res = serve(input, { version, base });
-  process.stdout.write(JSON.stringify(res));
-  return 0; // ошибка шага — в ответе; ненулевой код только у самого ssh и сбоя процесса
+/** Где идёт код статьи, по env сайта. undefined — локально от пользователя сайта (ADR 0008, только откат). */
+export function standFromEnv(env: NodeJS.ProcessEnv = process.env): StandRunner | undefined {
+  const host = env.SAT_STAND_HOST;
+  return host ? remoteStand(sshTransport(host), shellUp(env.SAT_STAND_UP)) : undefined;
 }

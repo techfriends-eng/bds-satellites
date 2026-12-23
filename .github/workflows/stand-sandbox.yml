@@ -1,0 +1,88 @@
+# Стенд ADR 0010 на настоящем systemd и Docker: код статьи не читает секреты ни напрямую, ни через Docker.
+# Только при правке стенда: прогон ставит пакеты и качает образ, на каждом PR он не нужен.
+name: stand-sandbox
+on:
+  pull_request:
+    paths:
+      - ops/sat-*.sh
+      - ops/deploy-stand.sh
+      - ops/stand-*.sh
+      - ops/stand/**
+      - src/lib/remote/**
+      - src/lib/stand/**
+      - .github/workflows/stand-sandbox.yml
+
+permissions:
+  contents: read
+
+jobs:
+  sandbox:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: хост, как его готовит attestor (bds-content-grok, ops/attest/install_progon.sh)
+        run: |
+          # Юнит стенда ищет node в обычном PATH, а setup-node ставит его в каталог раннера.
+          sudo install -m 755 "$(command -v node)" /usr/local/bin/node
+          # Особенность образа раннера: XDG_CONFIG_HOME и XDG_RUNTIME_DIR у всех пользователей указывают на runner.
+          sudo sed -i '/^XDG_/d' /etc/environment
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends uidmap rootlesskit slirp4netns
+          curl -fsSL --max-time 60 -o /tmp/rootless.sh https://raw.githubusercontent.com/moby/moby/docker-v29.1.3/contrib/dockerd-rootless.sh
+          echo "8eb00d61b5e78ffc0dcd628f056389b5859cc61d6fe3ce17b4a3a4b08143c8a5  /tmp/rootless.sh" | sha256sum -c --quiet -
+          sudo install -m 755 /tmp/rootless.sh /usr/local/bin/dockerd-rootless.sh
+          sudo install -d -m 700 /etc/bds-attest
+          echo ci-not-a-secret | sudo install -m 400 /dev/stdin /etc/bds-attest/signing.pem
+          # Замена ssh progon: сам раннер.
+          printf '#!/bin/bash\nshift\nexec bash -c "$*"\n' | sudo install -m 755 /dev/stdin /usr/local/bin/ssh
+      - name: установка стенда, дважды, общий Docker не перезапущен
+        run: |
+          before=$(systemctl show docker.service -p MainPID,ActiveEnterTimestamp)
+          ssh-keygen -q -t ed25519 -N '' -C bds-sat-ci@auto08 -f /tmp/key
+          ops/deploy-stand.sh ci /tmp/key.pub
+          ops/deploy-stand.sh ci
+          [ "$before" = "$(systemctl show docker.service -p MainPID,ActiveEnterTimestamp)" ]
+          sudo grep -q '^restrict,command="/opt/bds-sat-stand/sat-remote.sh" ssh-ed25519 ' /var/lib/bds-sat-ci/.ssh/authorized_keys
+      - name: проверка стенда
+        run: sudo /opt/bds-sat-stand/stand-check.sh ci
+      - name: стенд ждёт замок attestor-а
+        run: |
+          sudo flock /run/bds-sat-attest/run.lock sleep 20 &
+          sleep 1; start=$SECONDS
+          sudo -u bds-sat-ci /opt/bds-sat-stand/sat-remote.sh <<<'{}' | tee /dev/stderr | grep -q 'договор стенда'
+          [ $((SECONDS - start)) -ge 15 ]
+      - name: чужой контейнер стенд ждёт без замка, второй вызов сайта получает «занято»
+        run: |
+          id=$(sudo docker run -d busybox:1.37.0 sleep 300)
+          sudo -u bds-sat-ci /opt/bds-sat-stand/sat-remote.sh <<<'{}' >/tmp/first &
+          first=$!
+          sleep 5
+          sudo timeout 15 flock /run/bds-sat-attest/run.lock true
+          sudo -u bds-sat-ci env SAT_PREV_WAIT=4 /opt/bds-sat-stand/sat-remote.sh <<<'{}' | tee /dev/stderr | grep -q '"busy":true'
+          sudo docker rm -f "$id" >/dev/null
+          wait "$first"
+          tee /dev/stderr </tmp/first | grep -q 'договор стенда'
+      - name: проверка ловит открытый стенд
+        run: |
+          sudo chmod 755 /etc/bds-attest
+          sudo chmod 644 /etc/bds-attest/signing.pem
+          sudo sed -i 's# -/etc/bds-attest##' /etc/systemd/system/bds-sat-ci-stand@.service
+          sudo systemctl daemon-reload
+          if out=$(sudo /opt/bds-sat-stand/stand-check.sh ci); then
+            echo "$out"; echo "открытый файл секретов не замечен"; exit 1
+          fi
+          grep -q 'ОТКРЫТО секрет хоста напрямую' <<<"$out"
+          grep -q 'ОТКРЫТО секрет через том' <<<"$out"
+          grep -q 'FAIL читаются всеми: .*/etc/bds-attest/signing.pem' <<<"$out"
+      - name: журнал при сбое
+        if: failure()
+        run: |
+          sudo journalctl --no-pager -n 150 -u 'bds-sat-ci-stand*' || true
+          sudo journalctl --no-pager -n 80 _UID="$(id -u bds-sat-ci-stand)" || true
+          sudo journalctl --no-pager -n 40 -t systemd | grep -i stand || true

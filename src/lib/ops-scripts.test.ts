@@ -122,7 +122,8 @@ function satChecks(psql: string, env: NodeJS.ProcessEnv = {}) {
   const s = stand({ sudo: 'shift 2; exec "$@"', psql });
   writeFileSync(
     join(s.fix, "host.sh"),
-    `note() { echo "$1|$2|$3"; }
+    `exec 2>&1
+note() { echo "$1|$2|$3"; }
 grade() { [[ $1 =~ ^[0-9]+$ ]] || { echo warn; return; }; if (( $1 >= $3 )); then echo crit; elif (( $1 >= $2 )); then echo warn; else echo ok; fi; }
 load() { . "$1"; }
 load "${join(OPS, "checks.d/bds-satellites.sh")}"
@@ -161,6 +162,10 @@ test("сторож sat: возраст прогонов, последняя ош
 test("сторож sat: база зависла или отказала на любом запросе — sat_db crit, остальные проверки идут", () => {
   const down = ["sat_db|crit|база sat недоступна или не отвечает", "дальше"];
   assert.deepEqual(satChecks("exec sleep 60"), down);
+  assert.deepEqual(satChecks("echo 'FATAL: нет доступа' >&2; exit 2"), [
+    "FATAL: нет доступа",
+    ...down,
+  ]); // причина в логе
   assert.deepEqual(satChecks(`${SAT_ROWS}\n  *) exec sleep 60 ;;\nesac`), down);
   // Прежний скрипт на этом отказе писал «0 черновиков»: `select 1` и запросы к sat.runs проходят.
   assert.deepEqual(satChecks(`${SAT_ROWS}\n  *) exit 1 ;;\nesac`), down);
@@ -174,6 +179,7 @@ test("сторож sat: отказ базы, затем восстановлен
 
 test("сторож sat: у каждого запроса предел времени и остановка на ошибке; кластер уже лежит — запросов нет", () => {
   const dir = mkdtempSync(join(tmpdir(), "sat-argv-"));
+  dirs.push(dir);
   const log = join(dir, "argv");
   const psql = `printf '%s\\0' "$*" >>"${log}"; ${SAT_ROWS}\n  *) echo 0 ;;\nesac`;
   satChecks(psql);

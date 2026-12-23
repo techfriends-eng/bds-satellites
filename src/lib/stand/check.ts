@@ -6,7 +6,7 @@ import { draftPaths } from "../generate/draft.ts";
 import { parseJson, type Llm } from "../llm/client.ts";
 import { render } from "../prompts/render.ts";
 import type { Db } from "../store/db.ts";
-import type { StandRunner } from "../remote/remote.ts";
+import type { StandRunner } from "./serve.ts";
 import { failed, runProblem, runStand, shellExec, type Exec, type RunResults } from "./runner.ts";
 
 /** Шаг прогона: код статьи на стенде, до stand.maxFixes починок через LLM, настоящий вывод в статью. */
@@ -24,7 +24,7 @@ export type StandDeps = {
   llm: Llm;
   promptDirs: string[];
   exec?: Exec;
-  /** Прогон на хосте стенда (ADR 0007); без него — локально в cfg.stand.base. */
+  /** Прогон на хосте стенда на progon (ADR 0010); без него — локально в cfg.stand.base. */
   stand?: StandRunner;
 };
 type LogEntry = {
