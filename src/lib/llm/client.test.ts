@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   ChatHttpError,
+  createChat,
   createLedger,
   type ChatClient,
   type ChatRequest,
@@ -32,7 +33,7 @@ llm:
 
 function fakeChat(results: Partial<ChatResult>[]) {
   const seen: ChatRequest[] = [];
-  const chat = {
+  const client = {
     complete: async () => null,
     completeDetailed: async (req: ChatRequest) => {
       seen.push(req);
@@ -48,7 +49,7 @@ function fakeChat(results: Partial<ChatResult>[]) {
         : null;
     },
   } satisfies ChatClient;
-  return { chat, seen };
+  return { chat: () => client, seen };
 }
 
 test("llm: модель и рассуждение этапа, журнал расхода, потолок прогона", async () => {
@@ -281,7 +282,7 @@ test("откат: подписка занята — OpenRouter; первая н�
         : null;
     },
   } satisfies ChatClient;
-  const llm = createLlm(db, multi, chat, undefined, cli);
+  const llm = createLlm(db, multi, () => chat, undefined, cli);
   assert.equal(await llm.ask("review", "s", "u", 100), "ok");
   assert.equal(asks.length, 0);
   assert.deepEqual(seen, ["m-sonnet", "m-backup"]);
@@ -342,7 +343,7 @@ function httpChat(steps: (number | null)[]) {
       };
     },
   } satisfies ChatClient;
-  return { chat, seen };
+  return { chat: () => chat, seen };
 }
 
 test("402 OpenRouter: потолок с причиной, OpenRouter больше не зовётся, запасные модели тоже", async () => {
@@ -512,4 +513,47 @@ llm:
   ]);
   await llm.ask("revise", "s", user, 100, 1);
   assert.deepEqual(asked, ["документация\n\nстатья"]);
+});
+
+test("пустой ответ оплачен: расход в журнале, в общем журнале ok=false и в потолке прогона", async () => {
+  const db = openState(":memory:");
+  const rows: unknown[][] = [];
+  const ledger = createLedger({
+    project: "bds-satellites",
+    query: async (_sql, params) => void rows.push(params),
+  });
+  const reply = {
+    model: "m-sonnet",
+    choices: [{ message: { content: "" }, finish_reason: "length" }],
+    usage: { prompt_tokens: 10, completion_tokens: 100, cost: 0.06 },
+  };
+  const llm = createLlm(
+    db,
+    cfg,
+    (onEmpty) =>
+      createChat({
+        baseUrl: "https://x",
+        apiKey: "k",
+        fetch: (async () => new Response(JSON.stringify(reply))) as unknown as typeof fetch,
+        log: () => {},
+        onEmpty,
+      }),
+    ledger,
+  );
+  await assert.rejects(llm.ask("write", "s", "u", 100, 7), /не ответила/);
+  await llm.flush();
+  assert.equal(llm.spent(), 0.06);
+  const row = db.prepare("SELECT stage, candidate_id, completion_tokens, cost_usd FROM llm_calls");
+  assert.deepEqual(
+    { ...(row.get() as object) },
+    {
+      stage: "write",
+      candidate_id: 7,
+      completion_tokens: 100,
+      cost_usd: 0.06,
+    },
+  );
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0][11], false);
+  await assert.rejects(llm.ask("write", "s", "u", 100, 7), BudgetExceeded);
 });

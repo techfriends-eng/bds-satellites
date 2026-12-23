@@ -1,5 +1,11 @@
 import { ChatHttpError } from "@techfriends-eng/toolkit/llm";
-import type { ChatClient, ChatContentPart, Ledger } from "@techfriends-eng/toolkit/llm";
+import type {
+  ChatClient,
+  ChatContentPart,
+  ChatRequest,
+  ChatResult,
+  Ledger,
+} from "@techfriends-eng/toolkit/llm";
 import type { SiteConfig } from "../config/site.ts";
 import { nowIso, type Db } from "../store/db.ts";
 import type { ClaudeCli } from "./claude-cli.ts";
@@ -138,10 +144,13 @@ export function weekSpent(db: Db, since: string): number {
   ).s;
 }
 
+/** Клиент OpenRouter; `onEmpty` получает расход оплаченного пустого ответа (toolkit/llm `createChat`). */
+export type ChatFactory = (onEmpty: (res: ChatResult, req: ChatRequest) => void) => ChatClient;
+
 export function createLlm(
   db: Db,
   cfg: SiteConfig,
-  chat: ChatClient,
+  makeChat: ChatFactory,
   ledger?: Ledger,
   cli?: ClaudeCli,
   /** Расход недели сайта до этого процесса (такты, ADR 0002 §3); null — без потолка недели. */
@@ -159,6 +168,9 @@ export function createLlm(
       return `потолок недели $${week} исчерпан ($${(weekBase + spent).toFixed(3)})`;
     return null;
   };
+  // Чей это запрос: onEmpty получает только сам запрос, а в журнал нужны этап, тема и вариант.
+  const asked = new WeakMap<ChatRequest, (res: ChatResult, ok: boolean) => void>();
+  const chat = makeChat((res, req) => asked.get(req)?.(res, false));
   const pending: Promise<void>[] = [];
   const record = (entry: Parameters<Ledger["record"]>[0]) => {
     if (ledger) pending.push(ledger.record({ provider: "openrouter", site: cfg.siteId, ...entry }));
@@ -246,7 +258,7 @@ export function createLlm(
     candidateId: number | undefined,
     variant: string | null,
   ): Promise<string> {
-    const res = await chat.completeDetailed({
+    const req: ChatRequest = {
       model,
       system,
       user: withPromptCache(model, user),
@@ -257,29 +269,29 @@ export function createLlm(
         usage: { include: true },
         ...(cfg.llm.reasoning[stage] ? { reasoning: cfg.llm.reasoning[stage] } : {}),
       },
-    });
+    };
+    const pay = (res: ChatResult, ok: boolean) => {
+      spent += res.usage.costUsd;
+      const u = res.usage;
+      log.run(
+        nowIso(),
+        stage,
+        model,
+        candidateId ?? null,
+        u.promptTokens,
+        u.completionTokens,
+        u.reasoningTokens,
+        u.costUsd,
+        variant,
+        command,
+      );
+      record({ stage, model: res.model, ref: candidateId, usage: u, ok });
+    };
+    // Пустой ответ (рассуждение съело maxTokens) приходит как null, но оплачен: журнал и потолок его видят.
+    asked.set(req, pay);
+    const res = await chat.completeDetailed(req);
     if (!res) throw new Error(`${stage}: модель не ответила после повторов`);
-    spent += res.usage.costUsd;
-    const u = res.usage;
-    log.run(
-      nowIso(),
-      stage,
-      model,
-      candidateId ?? null,
-      u.promptTokens,
-      u.completionTokens,
-      u.reasoningTokens,
-      u.costUsd,
-      variant,
-      command,
-    );
-    record({
-      stage,
-      model: res.model,
-      ref: candidateId,
-      usage: u,
-      ok: res.finishReason !== "length",
-    });
+    pay(res, res.finishReason !== "length");
     if (res.finishReason === "length") throw new Truncated(stage, maxTokens, res.text);
     return res.text;
   }

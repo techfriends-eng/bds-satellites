@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseSiteConfig } from "../config/site.ts";
+import { urlHash } from "../dedup/keys.ts";
 import { openState } from "../store/db.ts";
 import { collect, errorCode, feedErrorStats, retryable } from "./collect.ts";
 
@@ -174,4 +175,21 @@ test("состояние: миграции идемпотентны", () => {
   const db = openState(":memory:");
   const n = db.prepare("SELECT count(*) AS n FROM _migrations").get() as { n: number };
   assert.equal(n.n, 7);
+});
+
+test("сбор: статья, сохранённая с «&amp;» в адресе, второй раз не приходит", async () => {
+  const db = openState(":memory:");
+  const atom = async () =>
+    `<feed><entry><title>A</title><link href="https://ex.com/p?a=1&amp;b=2"/><summary>${TEXT}</summary></entry>` +
+    `<entry><title>B</title><link href="https://ex.com/p?a=1&amp;b=3"/><summary>другое</summary></entry></feed>`;
+  await collect(db, cfg, atom, new Set(["a"]));
+  // Так адрес и ключ выглядели до toolkit 0.29.
+  const old = "https://ex.com/p?a=1&amp;b=2";
+  db.prepare("UPDATE candidates SET url = ?, url_hash = ? WHERE url LIKE '%b=2'").run(
+    old,
+    urlHash(old),
+  );
+  const again = await collect(db, cfg, atom, new Set(["a"]));
+  assert.equal(again[0].total, 2);
+  assert.equal(again[0].added, 0);
 });
