@@ -1102,11 +1102,13 @@ export async function main(argv: string[]): Promise<number> {
   const llm = createLlm(
     db,
     cfg,
-    createChat({
-      baseUrl: OPENROUTER,
-      apiKey: optionalSecret("OPENROUTER_API_KEY") ?? "",
-      throwOn: OPENROUTER_THROW_ON,
-    }),
+    (onEmpty) =>
+      createChat({
+        baseUrl: OPENROUTER,
+        apiKey: optionalSecret("OPENROUTER_API_KEY") ?? "",
+        throwOn: OPENROUTER_THROW_ON,
+        onEmpty,
+      }),
     // Общий журнал расхода llm.calls на supan8n; DSN нет — выключен (bds-content ADR 0001, шаг 5c).
     createLedger({
       project: "bds-satellites",

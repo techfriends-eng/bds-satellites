@@ -29,8 +29,12 @@ export function storeItems(db: Db, cfg: SiteConfig, src: Source, items: FeedItem
        (url_hash, url, source_id, kind, title, summary, body, published, fetched_at, simhash, dup_of, status)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
+  // До toolkit 0.29 адреса Atom приходили с «&amp;», и ключ считался от них: та же статья не новая. Числовую запись
+  // «&#38;» не сверяем: ключ терял всё после «#» и совпал бы с чужими статьями того же адреса.
+  const known = db.prepare("SELECT 1 FROM candidates WHERE url_hash = ?");
   for (const item of items) {
     if (!item.url) continue;
+    if (item.url.includes("&") && known.get(urlHash(item.url.replaceAll("&", "&amp;")))) continue;
     const summary = item.summary || item.body || "";
     const tokens = words(`${item.title} ${summary}`);
     const fp = tokens.length >= simhashMinWords ? simhash(tokens) : null;
