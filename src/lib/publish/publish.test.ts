@@ -9,6 +9,7 @@ import { articleRow, createJournal, UPSERT } from "../journal/journal.ts";
 import { openState } from "../store/db.ts";
 import {
   gateNote,
+  markedDraft,
   postGone,
   publishDraft,
   seoOf,
@@ -58,6 +59,7 @@ test("провал стиля: ни картинок, ни нового пост
       wp,
       creds: { username: "u", appPassword: "p" },
       styleFailures: () => ["Длинное тире: 2 шт"],
+      findLost: async () => null,
     },
     draft,
     "s1",
@@ -126,8 +128,16 @@ test("публикация: картинки в медиатеку, превью
   } as unknown as WpClient;
   const creds = { username: "u", appPassword: "p" };
   const draft = () => db.prepare("SELECT * FROM drafts WHERE id = 1").get() as never;
-  await publishDraft({ db, cfg, wp, creds, styleFailures: () => [] }, draft(), "s1");
-  await publishDraft({ db, cfg, wp, creds, styleFailures: () => [] }, draft(), "s1");
+  await publishDraft(
+    { db, cfg, wp, creds, styleFailures: () => [], findLost: async () => null },
+    draft(),
+    "s1",
+  );
+  await publishDraft(
+    { db, cfg, wp, creds, styleFailures: () => [], findLost: async () => null },
+    draft(),
+    "s1",
+  );
   assert.deepEqual(calls, [
     "media s1_scheme1.jpg",
     "media s1_preview.jpg",
@@ -219,13 +229,21 @@ test("публикация: метки из Keywords; seoMeta без mu-плаг
   } as unknown as WpClient;
   const creds = { username: "u", appPassword: "p" };
   const draft = () => db.prepare("SELECT * FROM drafts WHERE id = 1").get() as never;
-  await publishDraft({ db, cfg, wp, creds, styleFailures: () => [] }, draft(), "s1");
+  await publishDraft(
+    { db, cfg, wp, creds, styleFailures: () => [], findLost: async () => null },
+    draft(),
+    "s1",
+  );
   assert.deepEqual(seen[0].tags, [40, 41, 42]);
   assert.equal(seen[0].meta, undefined);
 
   const on = { ...cfg, publish: { ...cfg.publish, seoMeta: true } };
   await assert.rejects(
-    publishDraft({ db, cfg: on, wp, creds, styleFailures: () => [] }, draft(), "s1"),
+    publishDraft(
+      { db, cfg: on, wp, creds, styleFailures: () => [], findLost: async () => null },
+      draft(),
+      "s1",
+    ),
     /нет mu-плагина bds-rest-seo-meta/,
   );
   assert.equal(seen.length, 1, "без плагина запись не обновлялась");
@@ -235,7 +253,11 @@ test("публикация: метки из Keywords; seoMeta без mu-плаг
     "_yoast_wpseo_focuskw",
     "_yoast_wpseo_primary_category",
   ];
-  await publishDraft({ db, cfg: on, wp, creds, styleFailures: () => [] }, draft(), "s1");
+  await publishDraft(
+    { db, cfg: on, wp, creds, styleFailures: () => [], findLost: async () => null },
+    draft(),
+    "s1",
+  );
   assert.equal(seen[1].meta?._yoast_wpseo_focuskw, "KRaft");
   assert.equal(
     "_yoast_wpseo_primary_category" in (seen[1].meta ?? {}),
@@ -264,7 +286,14 @@ test("провал проверок: в WP ничего не уходит, ни 
     ) as unknown as WpClient;
     const draft = db.prepare("SELECT * FROM drafts WHERE id = 1").get() as never;
     const res = await publishDraft(
-      { db, cfg, wp, creds: { username: "u", appPassword: "p" }, styleFailures: () => [] },
+      {
+        db,
+        cfg,
+        wp,
+        creds: { username: "u", appPassword: "p" },
+        styleFailures: () => [],
+        findLost: async () => null,
+      },
       draft,
       "s1",
     );
@@ -293,7 +322,14 @@ test("пост удалён в WP вручную: тема снята, пост 
     } as unknown as WpClient;
     const draft = db.prepare("SELECT * FROM drafts WHERE id = 1").get() as never;
     const run = publishDraft(
-      { db, cfg, wp, creds: { username: "u", appPassword: "p" }, styleFailures: () => [] },
+      {
+        db,
+        cfg,
+        wp,
+        creds: { username: "u", appPassword: "p" },
+        styleFailures: () => [],
+        findLost: async () => null,
+      },
       draft,
       "s1",
     );
@@ -357,7 +393,16 @@ test("расписание: прошедший проверки черновик
     JSON.stringify({ ok: false, checks: {}, review: [] }),
   );
   const busy = { dates: null as string[] | null };
-  const deps = { db, cfg: on, wp, creds, styleFailures: () => [], busy, now };
+  const deps = {
+    db,
+    cfg: on,
+    wp,
+    creds,
+    styleFailures: () => [],
+    findLost: async () => null,
+    busy,
+    now,
+  };
   assert.ok("held" in (await publishDraft(deps, draft(), "s1")));
   assert.deepEqual(calls, []);
 
@@ -424,8 +469,6 @@ test("сбой расписания и потерянный ответ WP не �
   });
   const wp = {
     uploadMedia: async () => ({ id: 1, sourceUrl: "u" }),
-    findEntry: async () => (posts[0] ? view(posts[0]) : null),
-    rawContent: async () => posts[0].raw,
     createEntry: async (i: { contentHtml: string }) => {
       const post = { id: 100 + posts.length, raw: i.contentHtml, status: "draft" };
       posts.push(post);
@@ -452,6 +495,7 @@ test("сбой расписания и потерянный ответ WP не �
         wp,
         creds: { username: "u", appPassword: "p" },
         styleFailures: () => [],
+        findLost: async () => (posts[0] ? view(posts[0]) : null),
       },
       db.prepare("SELECT * FROM drafts WHERE id = 1").get() as never,
       "s1",
@@ -471,61 +515,29 @@ test("сбой расписания и потерянный ответ WP не �
   assert.equal(posts.length, 1);
 });
 
-test("чужой черновик с тем же slug не присваивается", async () => {
-  const { db } = setup();
-  const created: number[] = [];
-  const wp = {
-    uploadMedia: async () => ({ id: 1, sourceUrl: "u" }),
-    findEntry: async () => ({ id: 7, link: "L", slug: "s1", status: "draft" }),
-    rawContent: async () => "<p>текст автора</p><!-- sat:51 -->",
-    createEntry: async () => {
-      created.push(8);
-      return { id: 8, link: "L", slug: "s1-2", status: "draft" };
-    },
-    updateEntry: async () => assert.fail("чужую запись трогать нельзя"),
-  } as unknown as WpClient;
-  await publishDraft(
-    { db, cfg, wp, creds: { username: "u", appPassword: "p" }, styleFailures: () => [] },
-    db.prepare("SELECT * FROM drafts WHERE id = 1").get() as never,
-    "s1",
-  );
-  assert.deepEqual(created, [8]);
-});
-
-test("потерянный ответ при занятом slug: свой черновик находится под slug-2, новый не создаётся", async () => {
-  const { db } = setup();
-  const posts = [{ id: 7, slug: "s1", status: "publish", raw: "<p>старая статья</p>" }];
-  const view = (p: (typeof posts)[number]) => ({ ...p, link: "L" });
-  let lose = true;
-  const wp = {
-    uploadMedia: async () => ({ id: 1, sourceUrl: "u" }),
-    findEntry: async (slug: string) => {
-      const post = posts.find((p) => p.slug === slug);
-      return post ? view(post) : null;
-    },
-    rawContent: async (id: number) => posts.find((p) => p.id === id)!.raw,
-    createEntry: async (i: { slug: string; contentHtml: string }) => {
-      const post = {
-        id: 7 + posts.length,
-        slug: `${i.slug}-${posts.length + 1}`,
-        status: "draft",
-        raw: i.contentHtml,
-      };
-      posts.push(post);
-      if (lose) throw new Error("таймаут ответа");
-      return view(post);
-    },
-    updateEntry: async (id: number) => view(posts.find((p) => p.id === id)!),
-  } as unknown as WpClient;
-  const go = () =>
-    publishDraft(
-      { db, cfg, wp, creds: { username: "u", appPassword: "p" }, styleFailures: () => [] },
-      db.prepare("SELECT * FROM drafts WHERE id = 1").get() as never,
-      "s1",
-    );
-  await assert.rejects(go(), /таймаут ответа/);
-  lose = false;
-  assert.equal(((await go()) as { id: number }).id, 8);
-  assert.equal(posts.length, 2);
-  assert.equal(posts[0].raw, "<p>старая статья</p>");
+test("потерянный черновик ищется по пометке темы: чужие и похожие номера не подходят", async () => {
+  const seen: string[] = [];
+  const all = [
+    { id: 7, link: "L", status: "draft", content: { raw: "текст автора, sat:5" } },
+    { id: 8, link: "L", status: "draft", content: { raw: "<p>a</p><!-- sat:51 -->" } },
+    ...Array.from({ length: 98 }, (_, i) => ({ id: 100 + i, content: { raw: "" } })),
+    { id: 9, link: "L9", status: "draft", content: { raw: "<p>a</p>\n<!-- sat:5 -->\n" } },
+  ];
+  const doFetch = (async (url: string) => {
+    seen.push(url);
+    const page = Number(new URL(url).searchParams.get("page"));
+    return new Response(JSON.stringify(all.slice((page - 1) * 100, page * 100)), {
+      headers: { "x-wp-totalpages": "2" },
+    });
+  }) as unknown as typeof fetch;
+  const creds = { username: "u", appPassword: "p" };
+  assert.deepEqual(await markedDraft("https://k/", creds, 5, doFetch), {
+    id: 9,
+    link: "L9",
+    status: "draft",
+  });
+  assert.match(seen[0], /^https:\/\/k\/wp-json\/wp\/v2\/posts\?status=draft&.*search=sat%3A5&/);
+  assert.equal(await markedDraft("https://k", creds, 6, doFetch), null);
+  const down = (async () => new Response("no", { status: 503 })) as unknown as typeof fetch;
+  await assert.rejects(markedDraft("https://k", creds, 5, down), WpError);
 });

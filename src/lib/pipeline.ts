@@ -40,7 +40,7 @@ import {
   TIMER_COMMANDS,
   weekSpent,
 } from "./llm/client.ts";
-import { postGone, publishDraft, trashPost, unschedulePost } from "./publish/wp.ts";
+import { markedDraft, postGone, publishDraft, trashPost, unschedulePost } from "./publish/wp.ts";
 import { relink } from "./publish/relink.ts";
 import { manualPath, mediumFeedUrl } from "./research/source.ts";
 import { pick, score } from "./select/rank.ts";
@@ -773,7 +773,8 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
     }
   },
   async publish(ctx) {
-    const wp = createWp({ baseUrl: readSecret("WP_URL") });
+    const baseUrl = readSecret("WP_URL");
+    const wp = createWp({ baseUrl });
     const creds = { username: readSecret("WP_USER"), appPassword: readSecret("WP_APP_PASSWORD") };
     const styleFailures = (dir: string, slug: string) =>
       lint(ctx.gateDeps.lintPy, dir, slug, ctx.cfg.domain, slug).style;
@@ -793,7 +794,15 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
           }
         }
         const res = await publishDraft(
-          { db: ctx.db, cfg: ctx.cfg, wp, creds, styleFailures, busy },
+          {
+            db: ctx.db,
+            cfg: ctx.cfg,
+            wp,
+            creds,
+            styleFailures,
+            busy,
+            findLost: (id) => markedDraft(baseUrl, creds, id),
+          },
           d,
           slugOf(d.dir),
         );

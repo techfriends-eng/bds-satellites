@@ -90,12 +90,12 @@ export function postGone(err: unknown): boolean {
 async function wpRest(
   baseUrl: string,
   creds: WpCredentials,
-  method: "DELETE" | "POST",
-  postId: number,
+  method: "DELETE" | "GET" | "POST",
+  path: string,
   doFetch: typeof fetch,
   body?: unknown,
 ): Promise<Response> {
-  return doFetch(`${baseUrl.replace(/\/+$/, "")}/wp-json/wp/v2/posts/${postId}`, {
+  return doFetch(`${baseUrl.replace(/\/+$/, "")}/wp-json/wp/v2/posts${path}`, {
     method,
     headers: {
       Accept: "application/json",
@@ -117,7 +117,7 @@ export async function trashPost(
   postId: number,
   doFetch: typeof fetch = fetch,
 ): Promise<void> {
-  const res = await wpRest(baseUrl, creds, "DELETE", postId, doFetch);
+  const res = await wpRest(baseUrl, creds, "DELETE", `/${postId}`, doFetch);
   if (res.ok) return;
   const body = await res.text();
   if (res.status === 410 && body.includes("rest_already_trashed")) return;
@@ -131,7 +131,7 @@ export async function unschedulePost(
   postId: number,
   doFetch: typeof fetch = fetch,
 ): Promise<void> {
-  const res = await wpRest(baseUrl, creds, "POST", postId, doFetch, { status: "draft" });
+  const res = await wpRest(baseUrl, creds, "POST", `/${postId}`, doFetch, { status: "draft" });
   if (!res.ok) throw new WpError(`POST posts/${postId} status=draft`, res.status, await res.text());
 }
 
@@ -141,6 +141,8 @@ type PublishDeps = {
   wp: WpClient;
   creds: WpCredentials;
   styleFailures: (dir: string, slug: string) => string[];
+  /** Черновик темы, созданный раньше, номер которого до базы не дошёл (`markedDraft`). */
+  findLost: (candidateId: number) => Promise<Published | null>;
   /** Занятые даты сайта (`date_gmt`) для расписания: читаются один раз за прогон, пополняются. */
   busy?: { dates: string[] | null };
   now?: () => Date;
@@ -176,23 +178,26 @@ export function postMark(candidateId: number): string {
 }
 
 /**
- * Черновик, созданный прошлым тактом, о котором база не узнала (таймаут ответа, падение процесса).
- * Свой — только с пометкой темы и ещё в статусе draft: чужую запись с тем же slug не трогаем.
+ * Черновик, созданный прошлым тактом, о котором база не узнала (таймаут ответа, падение процесса). Ищем по
+ * пометке, а не по slug: занятый slug WordPress молча меняет на slug-2, а занявшая его запись потом могла уйти.
  */
-async function lostPost(
-  deps: PublishDeps,
-  draft: DraftRef,
-  slug: string,
+export async function markedDraft(
+  baseUrl: string,
+  creds: WpCredentials,
+  candidateId: number,
+  doFetch: typeof fetch = fetch,
 ): Promise<Published | null> {
-  // Занятый slug WordPress молча меняет на slug-2, slug-3: идём по ним до первого свободного.
-  for (let n = 1; n <= 20; n++) {
-    const found = await deps.wp.findEntry(n > 1 ? `${slug}-${n}` : slug, deps.creds);
-    if (!found) return null;
-    if (found.status !== "draft") continue;
-    const raw = await deps.wp.rawContent(found.id, deps.creds);
-    if (raw.includes(postMark(draft.candidate_id))) return found;
+  for (let page = 1; ; page++) {
+    const q = `status=draft&context=edit&search=${encodeURIComponent(`sat:${candidateId}`)}&per_page=100&page=${page}&_fields=id,link,status,content`;
+    const res = await wpRest(baseUrl, creds, "GET", `?${q}`, doFetch);
+    const text = await res.text();
+    if (!res.ok) throw new WpError("поиск потерянного черновика", res.status, text);
+    const rows = JSON.parse(text) as (Published & { content?: { raw?: string } })[];
+    // Поиск WordPress неточный: sat:5 находит и sat:51.
+    const own = rows.find((r) => r.content?.raw?.includes(postMark(candidateId)));
+    if (own) return { id: own.id, link: own.link, status: own.status };
+    if (rows.length < 100 || page >= Number(res.headers.get("x-wp-totalpages") ?? 1)) return null;
   }
-  return null;
 }
 
 async function publishOnce(
@@ -263,7 +268,7 @@ async function publishOnce(
     db
       .prepare("UPDATE drafts SET wp_post_id = ?, wp_url = ?, wp_status = ? WHERE id = ?")
       .run(p.id, p.link, p.status, draft.id);
-  const lost = draft.wp_post_id ? null : await lostPost(deps, draft, slug);
+  const lost = draft.wp_post_id ? null : await deps.findLost(draft.candidate_id);
   // Найденный — в базу до обновления: оно стирает пометку, и второй потерянный ответ снова дал бы дубль.
   if (lost) save(lost);
   const postId = draft.wp_post_id ?? lost?.id ?? null;
