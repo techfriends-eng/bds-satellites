@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { parseSiteConfig } from "../config/site.ts";
 import { openState } from "../store/db.ts";
 import { urlHash } from "./keys.ts";
-import { BDS_DECLINED, OFFER_INSERT_SQL, syncBdsOffers } from "./offers.ts";
+import { BDS_DECLINED, OFFER_INSERT_SQL, OFFER_SELECT_SQL, syncBdsOffers } from "./offers.ts";
 
 const cfg = parseSiteConfig(`
 site: {id: kafka, domain: kafka-school.ru}\nbrand: {primary: '#2F6F73', accent: '#A9CBD4', background: '#F4F8F9', text: '#232C3D'}
@@ -38,7 +38,9 @@ function seed(rows: [string, number, number, string][]) {
 }
 
 /** Таблица sat.bds_offers в памяти: url_hash → {status, offered_at}. */
-function fakeSat(rows: Record<string, { status: string; offered_at: string }>) {
+function fakeSat(
+  rows: Record<string, { status: string; offered_at: string; card_sent_at?: string }>,
+) {
   const inserted: unknown[][] = [];
   const query = async (sql: string, params: unknown[]) => {
     if (sql === OFFER_INSERT_SQL) {
@@ -109,6 +111,23 @@ test("сверка решений: approved → radar, rejected/expired/стар
   const again = await syncBdsOffers(db, cfg, sat.query, new Date("2026-11-23"));
   assert.equal(again.offered, 0);
   assert.equal(status(db, "https://y/no"), "new");
+});
+
+test("карточка показана недавно — спутник ждёт ответа, хотя предложение старое; забытая карточка возвращается", async () => {
+  const db = seed([
+    ["https://y/shown", 10, 9, "bds_offer"],
+    ["https://y/forgotten", 10, 9, "bds_offer"],
+  ]);
+  const old = { status: "pending", offered_at: "2026-11-01" };
+  const sat = fakeSat({
+    [urlHash("https://y/shown")]: { ...old, card_sent_at: "2026-11-20" },
+    [urlHash("https://y/forgotten")]: { ...old, card_sent_at: "2026-11-02" },
+  });
+  const stats = await syncBdsOffers(db, cfg, sat.query, new Date("2026-11-23"));
+  assert.deepEqual([stats.pending, stats.returned], [1, 1]);
+  assert.equal(status(db, "https://y/shown"), "bds_offer");
+  assert.equal(status(db, "https://y/forgotten"), "new");
+  assert.match(OFFER_SELECT_SQL, /card_sent_at/);
 });
 
 test("пороги по умолчанию 8/6 (автор 2026-11-27), лимит 3, режим site", () => {
