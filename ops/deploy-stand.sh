@@ -17,8 +17,9 @@ cp -R ops/sat-remote.sh ops/sat-stand.sh ops/stand-setup.sh ops/stand-check.sh o
 cp dist/lib/stand/runner.js dist/lib/stand/serve.js "$tmp/ops/runner/"
 dir=$(ssh "${PROGON_SSH:-progon}" mktemp -d /tmp/bds-sat-stand.XXXXXX)
 # shellcheck disable=SC2029 # путь раскрывается здесь
-trap 'rm -rf "$tmp"; ssh "${PROGON_SSH:-progon}" "rm -rf $dir"' EXIT
+cleanup() { rm -rf "$tmp"; ssh "${PROGON_SSH:-progon}" "rm -rf '$dir'"; }
+trap cleanup EXIT
 # shellcheck disable=SC2029
-tar -C "$tmp" -cf - ops | ssh "${PROGON_SSH:-progon}" "tar -C $dir -xf -"
+tar -C "$tmp" -cf - ops | ssh "${PROGON_SSH:-progon}" "tar -C '$dir' -xf -"
 # shellcheck disable=SC2029
-ssh "${PROGON_SSH:-progon}" "sudo $dir/ops/stand-setup.sh $(printf '%q ' "$site" "$key" "$(git rev-parse --short HEAD)")"
+ssh "${PROGON_SSH:-progon}" "sudo '$dir/ops/stand-setup.sh' $(printf '%q ' "$site" "$key" "$(git rev-parse --short HEAD)")"

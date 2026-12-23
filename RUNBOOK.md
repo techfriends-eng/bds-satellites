@@ -29,11 +29,12 @@ flowchart LR
     collect[сбор] --> dedup[дедуп: URL, simhash,<br/>bigdataschool.ru, Stack Radar]
     dedup --> pre[предотбор] --> sel[отбор LLM]
     sel --> draft[план → статья WP-HTML]
-    draft --> stand[прогон кода<br/>docker compose, локально]
+    draft --> stand[шаг stand:<br/>отправка кода]
     stand --> gates[линтер sat +<br/>смысловая проверка]
     gates -->|провал| revise[переписывание<br/>по выводу] --> gates
     gates --> vis[схемы и превью] --> pub[черновик WP]
   end
+  stand <-->|ssh| run["progon: прогон кода<br/>docker compose (ADR 0010)"]
   pub --> wp[(WordPress сайта)]
   host --> sat[(база sat, auto08)]
   sat -. FDW, supan8n .-> hub[BDS Хаб]
@@ -241,10 +242,13 @@ sudo -u bds-sat-<site> ssh-keygen -q -t ed25519 -N '' -C 'bds-sat-<site>@auto08'
 3. auto08, в `/etc/bds-sat-<site>.env` (копия до правки): `SAT_STAND_HOST`, `SAT_STAND_UP`, `PROGON_ID`, `PROGON_REGION`
    (`deploy/bds-sat.env.example`), затем `ops/selfcheck.sh` и один такт со стендом. Начать с одного сайта.
 
-Откат: убрать `SAT_STAND_HOST`, следующий такт запустит код на auto08 (образы скачаются, если удалены). Убрать стенд сайта с
-progon совсем:
+Откат на auto08: убрать `SAT_STAND_HOST`, следующий такт запустит код там же (образы скачаются, если удалены).
+
+Убрать стенд сайта с progon совсем. **Только на progon** (`ssh progon`): на auto08 по пути `/var/lib/bds-sat-<site>` лежат
+`state.db` и черновики сайта. Первая строка закрывает сессию на любом другом хосте:
 
 ```sh
+test -d /etc/bds-attest && ! test -e /etc/bds-sat-<site>.env || exit 1             # это progon, а не хост сайта
 sudo systemctl disable --now bds-sat-<site>-stand.socket
 sudo systemctl stop 'bds-sat-<site>-stand@*.service'
 ps -u bds-sat-<site>-stand                                                        # пусто
