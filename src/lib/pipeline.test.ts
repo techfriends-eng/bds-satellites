@@ -432,13 +432,8 @@ test("rework --force: пост удалён или в корзине — отв�
   db.prepare("UPDATE drafts SET wp_status = 'future' WHERE id = ?").run(d2);
   assert.equal(await returnPost(db, draft(d2), at("trash")), "forgotten");
   assert.deepEqual(row(d2), none);
-  const d3 = Number(dr.run(Number(ins.run("h3", "u3").lastInsertRowid), 9227, "trash").lastInsertRowid);
+  const d3 = Number(
+    dr.run(Number(ins.run("h3", "u3").lastInsertRowid), 9227, "trash").lastInsertRowid,
+  );
   assert.equal(await returnPost(db, draft(d3), at("publish")), "live");
-});
-  const inTrash = db.prepare("UPDATE drafts SET wp_status = 'trash' WHERE id = ?");
-  inTrash.run(d2);
-  assert.equal(await returnPost(db, draft(d2), at("publish")), "live");
-  inTrash.run(d2);
-  assert.equal(await returnPost(db, draft(d2), at("trash")), "forgotten");
-  assert.deepEqual(row(d2), none);
 });
