@@ -184,10 +184,15 @@ async function lostPost(
   draft: DraftRef,
   slug: string,
 ): Promise<Published | null> {
-  const found = await deps.wp.findEntry(slug, deps.creds);
-  if (found?.status !== "draft") return null;
-  const raw = await deps.wp.rawContent(found.id, deps.creds);
-  return raw.includes(postMark(draft.candidate_id)) ? found : null;
+  // Занятый slug WordPress молча меняет на slug-2, slug-3: идём по ним до первого свободного.
+  for (let n = 1; n <= 20; n++) {
+    const found = await deps.wp.findEntry(n > 1 ? `${slug}-${n}` : slug, deps.creds);
+    if (!found) return null;
+    if (found.status !== "draft") continue;
+    const raw = await deps.wp.rawContent(found.id, deps.creds);
+    if (raw.includes(postMark(draft.candidate_id))) return found;
+  }
+  return null;
 }
 
 async function publishOnce(

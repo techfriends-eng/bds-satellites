@@ -491,3 +491,41 @@ test("чужой черновик с тем же slug не присваивае�
   );
   assert.deepEqual(created, [8]);
 });
+
+test("потерянный ответ при занятом slug: свой черновик находится под slug-2, новый не создаётся", async () => {
+  const { db } = setup();
+  const posts = [{ id: 7, slug: "s1", status: "publish", raw: "<p>старая статья</p>" }];
+  const view = (p: (typeof posts)[number]) => ({ ...p, link: "L" });
+  let lose = true;
+  const wp = {
+    uploadMedia: async () => ({ id: 1, sourceUrl: "u" }),
+    findEntry: async (slug: string) => {
+      const post = posts.find((p) => p.slug === slug);
+      return post ? view(post) : null;
+    },
+    rawContent: async (id: number) => posts.find((p) => p.id === id)!.raw,
+    createEntry: async (i: { slug: string; contentHtml: string }) => {
+      const post = {
+        id: 7 + posts.length,
+        slug: `${i.slug}-${posts.length + 1}`,
+        status: "draft",
+        raw: i.contentHtml,
+      };
+      posts.push(post);
+      if (lose) throw new Error("таймаут ответа");
+      return view(post);
+    },
+    updateEntry: async (id: number) => view(posts.find((p) => p.id === id)!),
+  } as unknown as WpClient;
+  const go = () =>
+    publishDraft(
+      { db, cfg, wp, creds: { username: "u", appPassword: "p" }, styleFailures: () => [] },
+      db.prepare("SELECT * FROM drafts WHERE id = 1").get() as never,
+      "s1",
+    );
+  await assert.rejects(go(), /таймаут ответа/);
+  lose = false;
+  assert.equal(((await go()) as { id: number }).id, 8);
+  assert.equal(posts.length, 2);
+  assert.equal(posts[0].raw, "<p>старая статья</p>");
+});

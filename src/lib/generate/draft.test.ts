@@ -398,4 +398,16 @@ test("slug, занятый другой темой, получает хвост 
   assert.equal(freeSlug(db, "kraft", 13), "kraft");
   assert.equal(freeSlug(db, "kraft_quorum", 14), "kraft_quorum");
   assert.equal(freeSlug(db, "Плохой", 14), "sat_14");
+  // Запасные имена тоже заняты другими темами.
+  db.prepare(
+    "INSERT INTO candidates (id, url_hash, url, source_id, kind, title, fetched_at, status) VALUES (12, 'h12', 'https://src/12', 's', 'blog', 't', 'x', 'drafted')",
+  ).run();
+  const own = db.prepare(
+    "INSERT OR REPLACE INTO drafts (candidate_id, dir, created) VALUES (?, ?, 'x')",
+  );
+  own.run(12, "/d/kraft_14");
+  own.run(13, "/d/kraft");
+  assert.equal(freeSlug(db, "kraft", 14), "kraft_14_2");
+  own.run(13, "/d/sat_14");
+  assert.equal(freeSlug(db, "Плохой", 14), "sat_14_14");
 });
