@@ -27,9 +27,9 @@ export HOME=/tmp/home XDG_RUNTIME_DIR="$RUNTIME_DIRECTORY" DOCKER_HOST="unix://$
 # друг друга, а сайты между собой. Attestor открывает файл сам, здесь хватает чтения.
 exec 9<"$ATTEST_LOCK" || refuse "нет замка $ATTEST_LOCK, нужен ops/stand-setup.sh"
 flock -w "$WAIT_S" 9 || busy "стенд занят другим прогоном"
-# Прогон BigDataSchool по ssh замка не берёт, его видно по контейнерам: своих сейчас ещё нет.
-while pgrep -x containerd-shim >/dev/null; do
-  [ "$SECONDS" -lt "$WAIT_S" ] || busy "на progon работают чужие контейнеры"
+# Прогон BigDataSchool по ssh замка не берёт, его видно по процессам и контейнерам: своих сейчас ещё нет.
+while pgrep -x containerd-shim >/dev/null || pgrep -f 'selfcheck\.(py|sh)' >/dev/null; do
+  [ "$SECONDS" -lt "$WAIT_S" ] || busy "на progon идёт чужой прогон"
   sleep 10
 done
 
