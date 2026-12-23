@@ -53,13 +53,19 @@ export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 setpriv --no-new-privs /usr/lib/systemd/systemd --user </dev/null >&2 9>&- &
 for _ in $(seq 20); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.5; done
 [ -S "$XDG_RUNTIME_DIR/bus" ] || refuse "systemd стенда не поднялся, причина в журнале юнита"
-dockerd-rootless.sh --data-root "$data" --exec-opt native.cgroupdriver=systemd \
-  </dev/null >&2 9>&- &
-dockerd=$!
-for _ in $(seq 60); do
-  docker version >/dev/null 2>&1 && break
-  kill -0 "$dockerd" 2>/dev/null || break
-  sleep 1
+# Старт сети в rootlesskit изредка падает с «nsenter: cannot open /proc/<pid>/ns/net», демон тогда завершается сам.
+# Помогает второй запуск. Живого, но не ответившего демона не трогаем: рядом с ним второй не поднять.
+for _ in 1 2; do
+  dockerd-rootless.sh --data-root "$data" --exec-opt native.cgroupdriver=systemd \
+    </dev/null >&2 9>&- &
+  dockerd=$!
+  for _ in $(seq 60); do
+    docker version >/dev/null 2>&1 && break 2
+    kill -0 "$dockerd" 2>/dev/null || break
+    sleep 1
+  done
+  if kill -0 "$dockerd" 2>/dev/null; then break; fi
+  echo "Docker стенда завершился при старте" >&2
 done
 docker version >/dev/null 2>&1 || refuse "Docker стенда не поднялся, причина в журнале юнита"
 
