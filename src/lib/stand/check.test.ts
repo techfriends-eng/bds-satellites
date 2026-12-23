@@ -187,10 +187,10 @@ test("runOnce: run.sh не запускает файлы со своим мес�
   assert.equal(runOnce("echo x", ["run.sh"]).removed.length, 0);
 });
 
-/** Жив ли процесс; зомби, которого ещё не прибрал init, считается завершённым. */
+/** Жив ли процесс; зомби и тот, кого init прямо сейчас прибирает (X), считаются завершёнными. */
 function alive(pid: number): boolean {
   try {
-    return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, "utf8"));
+    return !/^State:\s+[ZX]/m.test(readFileSync(`/proc/${pid}/status`, "utf8"));
   } catch {
     return false;
   }
