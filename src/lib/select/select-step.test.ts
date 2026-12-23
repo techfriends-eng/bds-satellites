@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { parseSiteConfig } from "../config/site.ts";
 import { markBds } from "../dedup/bds.ts";
 import { urlHash } from "../dedup/keys.ts";
-import { OFFER_INSERT_SQL } from "../dedup/offers.ts";
+import { OFFER_CLOSE_SQL, OFFER_INSERT_SQL } from "../dedup/offers.ts";
 import { markRadar } from "../dedup/radar.ts";
 import { BudgetExceeded, type Llm } from "../llm/client.ts";
 import { selectStep } from "../pipeline.ts";
@@ -54,11 +54,13 @@ function ctxOf(mode: string, db: ReturnType<typeof openState>, ask: Llm["ask"], 
 /** Пустая таблица sat.bds_offers: что в неё записали. */
 function sat() {
   const inserted: string[] = [];
+  const closed: unknown[] = [];
   const query = async (sql: string, params: unknown[]) => {
     if (sql === OFFER_INSERT_SQL) inserted.push(String(params[2]));
+    if (sql === OFFER_CLOSE_SQL) closed.push(...(params[0] as string[]));
     return { rows: [] };
   };
-  return { query, inserted };
+  return { query, inserted, closed };
 }
 
 test("отбор читает prompts/site/select.md сайта", async () => {
@@ -93,13 +95,17 @@ for (const [name, err] of [
   });
 }
 
-test("спутник: оценка сорвалась — темы не добираются", async () => {
+test("спутник: оценка сорвалась — темы не добираются, новых предложений нет", async () => {
   const { db, status } = pool([
     ["https://y/scored", "new", 7],
+    ["https://y/best", "new", 9],
     ["https://y/fresh", "new", null],
   ]);
   const ctx = ctxOf("site", db, () => Promise.reject(new BudgetExceeded("потолок")));
-  await assert.rejects(selectStep(ctx, sat().query), BudgetExceeded);
+  const s = sat();
+  await assert.rejects(selectStep(ctx, s.query), BudgetExceeded);
+  assert.deepEqual(s.inserted, []);
+  assert.equal(status("https://y/best"), "bds_offer");
   assert.equal(status("https://y/scored"), "new");
   assert.equal(ctx.journal.stats.picked, undefined);
 });
@@ -121,6 +127,22 @@ test("тема в очереди предложений снова сверяе�
     s.query,
   );
   assert.deepEqual(s.inserted, ["https://y/free"]);
+  // Строка, что ещё ждёт карточки, закрывается: иначе карточка пришла бы на разобранный материал.
+  assert.deepEqual(s.closed, ["https://y/on-bds", "https://y/on-radar"].map(urlHash));
   assert.equal(status("https://y/on-bds"), "bds");
   assert.equal(status("https://y/on-radar"), "radar");
+});
+
+test("сбой и модели, и базы: в журнале обе причины", async () => {
+  const { db } = pool([
+    ["https://y/scored", "new", 9],
+    ["https://y/fresh", "new", null],
+  ]);
+  const ctx = ctxOf("offers", db, () => Promise.reject(new Error("модель")));
+  await assert.rejects(
+    selectStep(ctx, () => Promise.reject(new Error("база"))),
+    /база/,
+  );
+  assert.equal(ctx.journal.stats.select_error, "модель");
+  assert.equal(ctx.journal.stats.bds_offers_error, "база");
 });

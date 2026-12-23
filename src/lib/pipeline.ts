@@ -507,6 +507,7 @@ export async function selectStep(
     await score(ctx.db, ctx.cfg, ctx.gateDeps.llm, ctx.gateDeps.promptDirs);
   } catch (err) {
     failed = err as Error;
+    ctx.journal.stats.select_error = failed.message.slice(0, 200); // сбой базы ниже не должен его скрыть
   }
   // ADR 0005: лучшие сначала предлагаются BDS. База недоступна — без добора тем: иначе лучшее
   // ушло бы в черновик спутника мимо BDS. Следующий отбор повторит.
@@ -514,7 +515,14 @@ export async function selectStep(
   if (!sat && ctx.cfg.mode === "offers") throw failed ?? new Error("mode offers: нет SAT_DB_URL");
   if (sat) {
     try {
-      ctx.journal.stats.bds_offers = await syncBdsOffers(ctx.db, ctx.cfg, sat);
+      ctx.journal.stats.bds_offers = await syncBdsOffers(
+        ctx.db,
+        ctx.cfg,
+        sat,
+        undefined,
+        // Спутник после сбоя оценки повторяет отбор каждым тактом: новые предложения шли бы сверх лимита недели.
+        failed && ctx.cfg.mode !== "offers" ? 0 : undefined,
+      );
     } catch (err) {
       ctx.journal.stats.bds_offers_error = (err as Error).message.slice(0, 200);
       if (ctx.cfg.mode === "offers") throw err;
