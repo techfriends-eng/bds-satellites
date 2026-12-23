@@ -26,6 +26,7 @@ RuntimeDirectory=bds-sat-__SITE__-stand/%i
 RuntimeDirectoryMode=0700
 PrivateTmp=true
 ProtectSystem=strict
-ProtectProc=invisible
+# ProtectProc здесь нельзя: из своего пространства пользователей runc перестаёт видеть systemd стенда, и контейнеры с
+# лимитами не стартуют. Окружение чужих процессов закрыто и так, uid другой.
 # Через системную шину код включил бы себе linger и пережил вызов.
 InaccessiblePaths=-/home -/run/dbus -/run/systemd/private -/run/user
