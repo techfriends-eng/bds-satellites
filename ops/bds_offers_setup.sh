@@ -8,6 +8,7 @@
 #      SELECT и UPDATE (status, decided_at, card_msg_id, card_sent_at), вход только с 127.0.0.1;
 #   3. /etc/stack-radar.env: SAT_OFFERS_DB_URL и PICK_LONGREAD_THREAD_ID=1942 (тема «longreadBDS»);
 #   4. рестарт stack-radar и проба: роль читает sat.bds_offers.
+# Смена пароля: убрать строку SAT_OFFERS_DB_URL из /etc/stack-radar.env и запустить скрипт снова.
 # Откат: убрать обе переменные из env и строку sat_radar из pg_hba, `systemctl reload postgresql`,
 # `systemctl restart stack-radar`; `sudo -u postgres psql -d sat -c 'DROP TABLE sat.bds_offers; DROP ROLE sat_radar'`.
 # Спутники без таблицы пишут ошибку в stats.bds_offers_error и не добирают темы — откатывать вместе с
@@ -54,7 +55,10 @@ if ! sudo grep -q '^SAT_OFFERS_DB_URL=' "$ENV"; then
   PW=$(openssl rand -hex 24)
 fi
 echo "== роль sat_radar"
-sudo -u postgres psql -d sat -v ON_ERROR_STOP=1 -q -v pw="$PW" <<'SQL'
+# Пароль идёт через stdin: аргументы sudo попадают в журнал, а ALTER ROLE — в журнал Postgres, если там включён ddl.
+{ printf "\\set pw '%s'\n" "$PW"; cat <<'SQL'; } | sudo -u postgres psql -d sat -v ON_ERROR_STOP=1 -q
+SET log_statement = 'none';
+SET log_min_error_statement = 'panic';
 SELECT format('CREATE ROLE sat_radar LOGIN CONNECTION LIMIT 3')
  WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sat_radar') \gexec
 SELECT format('ALTER ROLE sat_radar PASSWORD %L', :'pw') WHERE :'pw' <> '' \gexec
@@ -83,7 +87,8 @@ if ! sudo grep -q '^PICK_LONGREAD_THREAD_ID=' "$ENV"; then
 fi
 
 URL=$(sudo sed -n 's/^SAT_OFFERS_DB_URL=//p' "$ENV" | tail -1)
-echo "проба sat_radar: $(sudo -u stackradar psql "$URL" -Atqc 'select count(*) from sat.bds_offers' 2>&1) строк"
+PW=${URL#*://*:}; PW=${PW%%@*}
+echo "проба sat_radar: $(PGPASSWORD="$PW" psql "${URL/:"$PW"@/@}" -Atqc 'select count(*) from sat.bds_offers' 2>&1 </dev/null) строк"
 sudo systemctl restart stack-radar.service; sleep 5
 echo "stack-radar: $(systemctl is-active stack-radar), http: $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)"
 echo "ошибок в pg_hba: $(sudo -u postgres psql -Atc 'select count(*) from pg_hba_file_rules where error is not null')"

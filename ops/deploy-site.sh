@@ -8,6 +8,13 @@
 # по prepare) → образ визуализации → selfcheck → smoke (sat sync пишет журнал хаба).
 set -euo pipefail
 site_dir=$(pwd)
+# Деплой и такт не идут вместе: npm install посреди такта подменил бы его код и промпты. Замок — flock на каталоге
+# сайта: деплой берёт исключительный, run-site.sh общий. bds-ops (deploy-bds-sat-*) держит его сам, ещё до своего
+# npm install, и передаёт SAT_DEPLOY_LOCKED=1. Такт бывает долгим, поэтому отказ, а не ожидание до конца.
+if [ "${SAT_DEPLOY_LOCKED:-}" != 1 ]; then
+  exec 8<"$site_dir"
+  flock -x -w "${SAT_LOCK_WAIT:-300}" 8 || { echo "такт сайта ещё идёт — отказ без изменений, повторить после него" >&2; exit 1; }
+fi
 [ -z "$(git status --porcelain)" ] || { echo "грязное дерево в $site_dir — отказ без изменений" >&2; exit 1; }
 git fetch -q
 git merge -q --ff-only '@{u}' || { echo "fast-forward невозможен — отказ" >&2; exit 1; }
