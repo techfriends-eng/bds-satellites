@@ -6,6 +6,8 @@
 
 ### Безопасность
 
+- ADR 0009 (предложено): код статьи на стенде запускает отдельный пользователь со своим rootless Docker, секреты сайта и
+  общий Docker ему недоступны. Код отдельным PR. (stack-radar#51)
 - `ops/bds_offers_setup.sh`: пароль `sat_radar` больше не передаётся аргументами команд и не попадает в журналы sudo и
   Postgres. Засвеченный пароль сменить: stack-radar `ops/db-password-rotation.md`. (stack-radar#51)
 
