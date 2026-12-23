@@ -30,8 +30,8 @@ verdict "$rc" "метаданные облака и Tailscale закрыты с�
 # Секреты с правами «читают все» не закроет никакой отдельный пользователь. Смотрим обычные имена файлов на три уровня в
 # /etc /opt /var/lib /srv: там лежат env проектов и состояние сайтов, глубже — примеры из чужих пакетов.
 open=$(runuser -u "$U" -- find /etc /opt /var/lib /srv -xdev -maxdepth 3 -type f \
-  \( -name '*.env' -o -name '*.env.*' -o -name '*.pem' -o -name '.git-credentials' -o -name 'id_*' \) \
-  ! -name '*.example' ! -name '*.pub' ! -path '/etc/ssl/*' ! -path "/var/lib/$U/*" -readable 2>/dev/null || true)
+  \( -name '*.env' -o -name '*.env.*' -o -name '*.key' -o -name 'signing.pem' -o -name 'privkey*' -o -name '.git-credentials' -o -name 'id_*' \) \
+  ! -name '*.example' ! -name '*.pub' ! -path "/var/lib/$U/*" -readable 2>/dev/null || true)
 rc=0; [ -z "$open" ] || rc=1
 verdict "$rc" "файлов с секретами, открытых всем, нет" "читаются всеми: ${open//$'\n'/ }"
 
