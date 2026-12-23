@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -234,8 +234,42 @@ test("пределы времени вложены: очередь и прого
   const unitMs = Number(/^RuntimeMaxSec=(\d+)min$/m.exec(unit)?.[1]) * 60_000;
   const script = readFileSync(join("ops", "sat-stand.sh"), "utf8");
   const sec = (name: string) => Number(new RegExp(`^${name}=(\\d+)$`, "m").exec(script)?.[1]);
-  // До прогона: очередь, уборка хранилища, 10 с на systemd и минута на Docker. После: минута на уборку и минута запаса.
-  const around = (sec("WAIT_S") + sec("CLEAN_S") + 10 + 60 + 60 + 60) * 1000;
+  // До прогона: очередь, уборка хранилища, 10 с на systemd и две попытки Docker по минуте. После: минута на уборку и минута запаса.
+  const around = (sec("WAIT_S") + sec("CLEAN_S") + 10 + 2 * 60 + 60 + 60) * 1000;
   assert.ok(STAND_BUDGET_MS + around < unitMs, `${STAND_BUDGET_MS} + ${around} и ${unitMs}`);
   assert.ok(unitMs < CALL_TIMEOUT_MS);
+});
+
+test("Docker стенда упал при старте сети: второй запуск, третьего нет", () => {
+  const script = readFileSync(join("ops", "sat-stand.sh"), "utf8");
+  const loop = /^for _ in 1 2; do\n[\s\S]*?^docker version [^\n]*$/m.exec(script)?.[0];
+  assert.ok(loop);
+  const start = (fails: number) => {
+    const dir = mkdtempSync(join(tmpdir(), "sat-dockerd-"));
+    const bin = (name: string, body: string) =>
+      writeFileSync(join(dir, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+    bin(
+      "dockerd-rootless.sh",
+      `echo x >>"${dir}/n"; [ "$(wc -l <"${dir}/n")" -gt ${fails} ] || exit 1; touch "${dir}/up"; exec sleep 2`,
+    );
+    bin("docker", `[ -e "${dir}/up" ]`);
+    const out = execFileSync(
+      "bash",
+      [
+        "-c",
+        `set -euo pipefail; data=x; refuse() { echo refuse; exit 0; }; exec 9</dev/null\n${loop}\necho ok`,
+      ],
+      {
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+        encoding: "utf8",
+        stdio: "pipe",
+      },
+    );
+    const starts = readFileSync(join(dir, "n"), "utf8").trim().split("\n").length;
+    rmSync(dir, { recursive: true, force: true });
+    return { out: out.trim(), starts };
+  };
+  assert.deepEqual(start(0), { out: "ok", starts: 1 });
+  assert.deepEqual(start(1), { out: "ok", starts: 2 });
+  assert.deepEqual(start(2), { out: "refuse", starts: 2 });
 });
