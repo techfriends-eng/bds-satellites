@@ -49,8 +49,11 @@ timeout -k 5 "$CLEAN_S" rootlesskit bash -ec '
   find "$1" -mindepth 1 -maxdepth 1 ! \( -name docker -type d \) -exec rm -rf {} +
   mkdir -p "$1/docker"
   find "$1/docker" -mindepth 1 -maxdepth 1 ! \( \( -name image -o -name overlay2 -o -name containerd \) -type d \) -exec rm -rf {} +
-  avail() { df -m --output=avail "$1" | tail -1; }
-  { [ "$(du -sm "$1/docker" | cut -f1)" -lt "$2" ] && [ "$(avail "$1")" -ge "$3" ]; } || rm -rf "$1"/docker/*
+  # Сбой du или df останавливает уборку: без числа образы стирались бы на каждом вызове.
+  set -o pipefail
+  size=$(du -sm "$1/docker" | cut -f1)
+  avail=$(df -m --output=avail "$1" | tail -1)
+  if [ "$size" -ge "$2" ] || [ "$avail" -lt "$3" ]; then rm -rf "$1"/docker/*; fi
   ' _ "$STATE_DIRECTORY" "$DISK_MAX_MB" "$FREE_MIN_MB" </dev/null >&2 9>&- ||
   refuse "хранилище стенда не убралось, следующий вызов продолжит; причина в журнале юнита"
 free=$(df -m --output=avail "$STATE_DIRECTORY" | tail -1) || refuse "df на progon не ответил, причина в журнале юнита"
