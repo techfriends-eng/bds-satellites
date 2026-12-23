@@ -19,6 +19,7 @@ import {
   revisionsDone,
   rework,
   slugOf,
+  standFailed,
   type GateDeps,
 } from "./gates/run.ts";
 import {
@@ -302,6 +303,11 @@ export function dropExhausted(
   if (status !== "gate_failed") return; // стенд не прошёл — это не провал текста
   const done = revisionsDone(db, id);
   if (done < cfg.gates.maxRevisionsTotal) return;
+  // Проверки упали из-за стенда, а не текста: это тоже не повод снимать (ADR 0004).
+  const draft = db.prepare("SELECT dir FROM drafts WHERE candidate_id = ?").get(id) as
+    | { dir: string }
+    | undefined;
+  if (draft && standFailed(draft.dir)) return;
   const reason = `проверки не пройдены за ${done} правок, тема снята`;
   db.prepare("UPDATE candidates SET status = 'rejected', score_reason = ? WHERE id = ?").run(
     reason,
@@ -450,7 +456,9 @@ export function standStuck(
   };
   if (status !== "run_failed" || fixesLeft(ctx.db, ctx.cfg, id) > 0) return;
   const list = (ctx.journal.stats.errors ??= []) as string[];
-  list.push(`stand ${id}: код не прошёл стенд, починки кончились, нужен sat rework ${id}`);
+  list.push(
+    `stand ${id}: код не прошёл стенд, починки кончились, нужен sat rework ${id} (--force, если правки выбраны)`,
+  );
 }
 
 const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {

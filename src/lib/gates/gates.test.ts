@@ -513,6 +513,16 @@ test("проверка прервана после правки: следующ�
   };
   assert.equal(await stop("<p>a</p>", "<p>b</p>"), "ran", "текст: сразу к проверкам");
   assert.equal(await stop("echo real", "echo new"), "drafted", "код: сначала стенд");
+  let runs = 0;
+  const d = deps(db, { review: '{"issues": []}', revise: "" });
+  d.exec = () => ({ rc: ++runs ? 7 : 0, out: "boom", seconds: 1 });
+  d.llm.ask = async (stage) => {
+    if (stage === "fix") return '{"cause": "?", "files": {}}';
+    if (stage === "review") return '{"issues": []}';
+    throw new BudgetExceeded("потолок");
+  };
+  await assert.rejects(rework(d, { candidate_id: 5, dir }, "s1"), BudgetExceeded);
+  assert.ok(runs > 0, "переделка не верит прогону прежнего кода");
 });
 
 test("правка сломала код: число платных вызовов конечно, тема не молчит", async () => {
@@ -532,6 +542,10 @@ test("правка сломала код: число платных вызово
   };
   const journal = { stats: {} as Record<string, unknown> };
   const draft = { candidate_id: 5, dir };
+  const revised = db.prepare(
+    "INSERT INTO llm_calls (at, stage, model, candidate_id) VALUES ('x', 'revise', 'm', 5)",
+  );
+  for (let i = 0; i < cfg.gates.maxRevisionsTotal; i++) revised.run();
   for (let tick = 0; tick < 20; tick++) {
     sweepExhausted({ db, cfg, ids: [], journal });
     if (tick % 2 === 0) await gate(d, draft, "s1");
@@ -544,8 +558,8 @@ test("правка сломала код: число платных вызово
   assert.equal(asked.filter((s) => s === "fix").length, cfg.stand.maxFixes * 3);
   assert.equal(asked.filter((s) => s === "review").length, 0);
   assert.match(String(journal.stats.errors), /починки кончились/);
-  db.prepare(
-    "INSERT INTO llm_calls (at, stage, model, candidate_id) VALUES ('x', 'revise', 'm', 5)",
-  ).run();
+  const st = db.prepare("SELECT status FROM candidates WHERE id = 5").get() as { status: string };
+  assert.equal(st.status, "run_failed", "потолок правок выбран, но упал стенд: тема не снята");
+  revised.run();
   assert.equal(fixesLeft(db, cfg, 5), cfg.stand.maxFixes * 3, "новая правка даёт новые починки");
 });

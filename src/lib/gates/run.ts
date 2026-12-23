@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { applyEdits, parseEdits, type Edit } from "../article/edits.ts";
 import {
@@ -336,6 +336,8 @@ export async function reviseOnce(
   deps.db
     .prepare("UPDATE candidates SET status = ? WHERE id = ?")
     .run(changed ? "drafted" : standOk(draft.dir) ? "ran" : "run_failed", draft.candidate_id);
+  // Прогон относился к прежнему коду: без него ни проверка, ни переделка не примут новый без стенда.
+  if (changed) rmSync(join(paths.work, "run.json"), { force: true });
   // Вывод — только настоящий: возвращаем прежние блоки вывода, что бы ни написала модель.
   const fixed = setOutputs(next.article, outputsOf(html));
   writeFileSync(paths.html, fixed.endsWith("\n") ? fixed : `${fixed}\n`);
@@ -414,6 +416,11 @@ async function standAligned(deps: GateDeps, draft: Draft, slug: string): Promise
   return true;
 }
 
+/** Последний прогон кода был и не прошёл. Прогона нет вовсе — false. */
+export function standFailed(dir: string): boolean {
+  return existsSync(join(dir, ".work", "run.json")) && !standOk(dir);
+}
+
 function standOk(dir: string): boolean {
   const p = join(dir, ".work", "run.json");
   return existsSync(p) && (JSON.parse(readFileSync(p, "utf8")) as { ok?: boolean }).ok === true;
@@ -476,7 +483,7 @@ export async function rework(deps: GateDeps, draft: Draft, slug: string): Promis
     if (await reviseOnce(deps, draft, slug, i === 0 ? [REWORK_ISSUE] : [])) {
       if (!(await standAligned(deps, draft, slug))) return false;
     }
-    if ((await gate(deps, draft, slug)).ok) return true;
+    if ((await gate(deps, draft, slug, true)).ok) return true;
   }
   return false;
 }
