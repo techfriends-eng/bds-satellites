@@ -90,12 +90,12 @@ export function postGone(err: unknown): boolean {
 async function wpRest(
   baseUrl: string,
   creds: WpCredentials,
-  method: "DELETE" | "POST",
-  postId: number,
+  method: "DELETE" | "GET" | "POST",
+  path: string,
   doFetch: typeof fetch,
   body?: unknown,
 ): Promise<Response> {
-  return doFetch(`${baseUrl.replace(/\/+$/, "")}/wp-json/wp/v2/posts/${postId}`, {
+  return doFetch(`${baseUrl.replace(/\/+$/, "")}/wp-json/wp/v2/posts${path}`, {
     method,
     headers: {
       Accept: "application/json",
@@ -117,7 +117,7 @@ export async function trashPost(
   postId: number,
   doFetch: typeof fetch = fetch,
 ): Promise<void> {
-  const res = await wpRest(baseUrl, creds, "DELETE", postId, doFetch);
+  const res = await wpRest(baseUrl, creds, "DELETE", `/${postId}`, doFetch);
   if (res.ok) return;
   const body = await res.text();
   if (res.status === 410 && body.includes("rest_already_trashed")) return;
@@ -131,7 +131,7 @@ export async function unschedulePost(
   postId: number,
   doFetch: typeof fetch = fetch,
 ): Promise<void> {
-  const res = await wpRest(baseUrl, creds, "POST", postId, doFetch, { status: "draft" });
+  const res = await wpRest(baseUrl, creds, "POST", `/${postId}`, doFetch, { status: "draft" });
   if (!res.ok) throw new WpError(`POST posts/${postId} status=draft`, res.status, await res.text());
 }
 
@@ -141,6 +141,8 @@ type PublishDeps = {
   wp: WpClient;
   creds: WpCredentials;
   styleFailures: (dir: string, slug: string) => string[];
+  /** Черновик темы, созданный раньше, номер которого до базы не дошёл (`markedDraft`). */
+  findLost: (candidateId: number) => Promise<Published | null>;
   /** Занятые даты сайта (`date_gmt`) для расписания: читаются один раз за прогон, пополняются. */
   busy?: { dates: string[] | null };
   now?: () => Date;
@@ -167,6 +169,34 @@ export async function publishDraft(
       .prepare("UPDATE candidates SET status = 'rejected', score_reason = ? WHERE id = ?")
       .run(reason, draft.candidate_id);
     return { gone: reason };
+  }
+}
+
+/** Пометка нового поста: по ней свой черновик узнаётся, если ответ WP на создание потерялся. */
+export function postMark(candidateId: number): string {
+  return `<!-- sat:${candidateId} -->`;
+}
+
+/**
+ * Черновик, созданный прошлым тактом, о котором база не узнала (таймаут ответа, падение процесса). Ищем по
+ * пометке, а не по slug: занятый slug WordPress молча меняет на slug-2, а занявшая его запись потом могла уйти.
+ */
+export async function markedDraft(
+  baseUrl: string,
+  creds: WpCredentials,
+  candidateId: number,
+  doFetch: typeof fetch = fetch,
+): Promise<Published | null> {
+  for (let page = 1; ; page++) {
+    const q = `status=draft&context=edit&search=${encodeURIComponent(`sat:${candidateId}`)}&per_page=100&page=${page}&_fields=id,link,status,content`;
+    const res = await wpRest(baseUrl, creds, "GET", `?${q}`, doFetch);
+    const text = await res.text();
+    if (!res.ok) throw new WpError("поиск потерянного черновика", res.status, text);
+    const rows = JSON.parse(text) as (Published & { content?: { raw?: string } })[];
+    // Поиск WordPress неточный: sat:5 находит и sat:51.
+    const own = rows.find((r) => r.content?.raw?.includes(postMark(candidateId)));
+    if (own) return { id: own.id, link: own.link, status: own.status };
+    if (rows.length < 100 || page >= Number(res.headers.get("x-wp-totalpages") ?? 1)) return null;
   }
 }
 
@@ -234,20 +264,24 @@ async function publishOnce(
   }
   const tags =
     cfg.publish.tags && seo.keywords.length ? await wp.ensureTags(seo.keywords, creds) : undefined;
+  const save = (p: Published) =>
+    db
+      .prepare("UPDATE drafts SET wp_post_id = ?, wp_url = ?, wp_status = ? WHERE id = ?")
+      .run(p.id, p.link, p.status, draft.id);
+  const lost = draft.wp_post_id ? null : await deps.findLost(draft.candidate_id);
+  // Найденный — в базу до обновления: оно стирает пометку, и второй потерянный ответ снова дал бы дубль.
+  if (lost) save(lost);
+  const postId = draft.wp_post_id ?? lost?.id ?? null;
   // Обложка отдельным запросом и раньше остального: Yoast пересчитывает og:image при сохранении записи,
   // а WP REST в одном запросе сначала сохраняет запись и только потом ставит обложку. Смену
   // _thumbnail_id Yoast не отслеживает, поэтому в og:image оставалась первая картинка текста
   // (19.12, spark #9289: схема 1 вместо превью после повторной публикации с картинками).
-  if (draft.wp_post_id && featured !== undefined)
+  if (postId && featured !== undefined)
     // contentHtml обязателен в toolkit; тот же текст уйдёт вторым запросом, лишней ревизии WP не создаёт
-    await wp.updateEntry(
-      draft.wp_post_id,
-      { contentHtml: content, featuredMedia: featured },
-      creds,
-    );
-  const entry = draft.wp_post_id
+    await wp.updateEntry(postId, { contentHtml: content, featuredMedia: featured }, creds);
+  const entry = postId
     ? await wp.updateEntry(
-        draft.wp_post_id,
+        postId,
         // Главная рубрика выбирается только из categories записи, а их обновление не шлёт: без пары
         // Yoast её молча игнорирует (wp/mu-plugins/bds-rest-seo-meta.php). Ставится при создании.
         {
@@ -263,7 +297,7 @@ async function publishOnce(
         {
           title,
           slug,
-          contentHtml: content,
+          contentHtml: `${content}\n${postMark(draft.candidate_id)}\n`,
           categories: cfg.publish.categories,
           tags,
           featuredMedia: featured,
@@ -272,13 +306,10 @@ async function publishOnce(
         },
         creds,
       );
+  // Номер поста — в базу сразу, до расписания: иначе сбой расписания каждым тактом плодил новый пост.
+  save(entry);
   const saved = await schedule(deps, entry, report);
-  db.prepare("UPDATE drafts SET wp_post_id = ?, wp_url = ?, wp_status = ? WHERE id = ?").run(
-    saved.id,
-    saved.link,
-    saved.status,
-    draft.id,
-  );
+  save(saved);
   return saved;
 }
 

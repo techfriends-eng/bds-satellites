@@ -9,7 +9,7 @@ import type { Llm, Stage } from "../llm/client.ts";
 import { createFetcher, docUrlAllowed } from "../research/fetcher.ts";
 import { openState } from "../store/db.ts";
 import { loadStyle } from "../style/rules.ts";
-import { refreshSource, videoReader, writeDraft } from "./draft.ts";
+import { freeSlug, refreshSource, videoReader, writeDraft } from "./draft.ts";
 
 const ROOT = join(import.meta.dirname, "..", "..", "..");
 const cfg = parseSiteConfig(
@@ -235,8 +235,11 @@ test("черновик: write упал — следующий прогон бе�
   await assert.rejects(writeDraft(deps(failing), row()), /write/);
   assert.ok(existsSync(join(dir, ".plans", "13.json")));
 
+  const oldRun = join(dir, "kraft_q", ".work", "run.json");
+  writeFileSync(oldRun, '{"ok": true}');
   const { llm, asked } = fakeLlm({ write: "=====ARTICLE=====\n<p>K</p>\n=====META=====\n# М\n" });
   assert.equal(await writeDraft(deps(llm), row()), join(dir, "kraft_q"));
+  assert.ok(!existsSync(oldRun), "прогон прежнего черновика к новому коду не относится");
   assert.deepEqual(
     asked.map((a) => a.stage),
     ["write"],
@@ -386,4 +389,25 @@ test("rework: сайт исходника не отвечает — правка
   assert.equal(got.ok, true);
   assert.match(got.tried, /взят текст из черновика/);
   assert.equal(JSON.parse(readFileSync(research, "utf8")).source, text);
+});
+
+test("slug, занятый другой темой, получает хвост id; своя тема держит свой каталог", () => {
+  const db = seed();
+  db.prepare("INSERT INTO drafts (candidate_id, dir, created) VALUES (13, '/d/kraft', 'x')").run();
+  assert.equal(freeSlug(db, "kraft", 14), "kraft_14");
+  assert.equal(freeSlug(db, "kraft", 13), "kraft");
+  assert.equal(freeSlug(db, "kraft_quorum", 14), "kraft_quorum");
+  assert.equal(freeSlug(db, "Плохой", 14), "sat_14");
+  // Запасные имена тоже заняты другими темами.
+  db.prepare(
+    "INSERT INTO candidates (id, url_hash, url, source_id, kind, title, fetched_at, status) VALUES (12, 'h12', 'https://src/12', 's', 'blog', 't', 'x', 'drafted')",
+  ).run();
+  const own = db.prepare(
+    "INSERT OR REPLACE INTO drafts (candidate_id, dir, created) VALUES (?, ?, 'x')",
+  );
+  own.run(12, "/d/kraft_14");
+  own.run(13, "/d/kraft");
+  assert.equal(freeSlug(db, "kraft", 14), "kraft_14_2");
+  own.run(13, "/d/sat_14");
+  assert.equal(freeSlug(db, "Плохой", 14), "sat_14_14");
 });

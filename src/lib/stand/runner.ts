@@ -83,6 +83,22 @@ export function clearWork(work: string, exec: Exec): void {
   rmSync(work, { recursive: true, force: true });
 }
 
+/**
+ * Окружение кода статьи: его пишет модель по чужому тексту, а вывод уходит в промпты и в статью.
+ * Поэтому не process.env целиком (там WP_APP_PASSWORD, ключи моделей, DSN баз), а только нужное.
+ */
+const STAND_ENV =
+  /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_\w+|TZ|TMPDIR|JAVA_HOME|XDG_RUNTIME_DIR)$/;
+const STAND_ENV_NET =
+  /^(DOCKER_(HOST|CONFIG|CONTEXT)|(HTTPS?|NO|ALL)_PROXY|PIP_(INDEX_URL|CACHE_DIR))$/i;
+
+export function standEnv(project: string, from: NodeJS.ProcessEnv = process.env) {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(from))
+    if (STAND_ENV.test(k) || STAND_ENV_NET.test(k)) env[k] = v;
+  return { ...env, COMPOSE_PROJECT_NAME: project, KEEP: "1", PYTHONUNBUFFERED: "1" };
+}
+
 export function runStand(
   work: string,
   project: string,
@@ -97,7 +113,7 @@ export function runStand(
     mkdirSync(dirname(join(work, name)), { recursive: true });
     writeFileSync(join(work, name), body, { mode: name.endsWith(".sh") ? 0o755 : 0o644 });
   }
-  const env = { ...process.env, COMPOSE_PROJECT_NAME: project, KEEP: "1", PYTHONUNBUFFERED: "1" };
+  const env = standEnv(project);
   const results: RunResults = {};
   try {
     for (const name of ["run.sh", ...outputs.filter((n) => n !== "run.sh")]) {

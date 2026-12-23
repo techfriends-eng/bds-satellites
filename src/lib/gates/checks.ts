@@ -71,7 +71,7 @@ export function lint(
   };
 }
 
-const IMAGE = /^\s*image:\s*['"]?([\w./:-]+?)['"]?\s*$/gm;
+const IMAGE = /^\s*image:\s*['"]?([\w./:-]+?)['"]?(?:\s+#.*)?\s*$/gm;
 
 /** Образ с репозиторием из кэша стенда совпадает с кэшем по тегу: иначе версия устарела. */
 export function images(files: Map<string, string>, cfg: SiteConfig): Check {

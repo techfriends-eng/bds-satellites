@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parseSiteConfig } from "../config/site.ts";
 import { BudgetExceeded, type Llm, type Stage } from "../llm/client.ts";
+import { sweepExhausted, standStuck } from "../pipeline.ts";
+import { checkDraft, fixesLeft } from "../stand/check.ts";
 import { openState } from "../store/db.ts";
 import { loadStyle } from "../style/rules.ts";
 import { images, links, sourceLinked, sourceNumbers, sourceUse, uniqueness } from "./checks.ts";
@@ -13,6 +15,7 @@ import {
   aligned,
   finish,
   gate,
+  issuesOf,
   REWORK_ISSUE,
   reviseOnce,
   rework,
@@ -24,6 +27,7 @@ const ROOT = join(import.meta.dirname, "..", "..", "..");
 const cfg = parseSiteConfig(
   "site: {id: kafka, domain: kafka-school.ru}\nbrand: {primary: '#2F6F73', accent: '#A9CBD4', background: '#F4F8F9', text: '#232C3D'}\nselect: {keywords: [kafka]}\nstand: {images: [apache/kafka:4.3.2]}\n",
 );
+cfg.stand.base = mkdtempSync(join(tmpdir(), "stand-")); // на хосте автопроверок /var/lib недоступен
 const pre = (lang: string, body: string) =>
   `<pre class="EnlighterJSRAW" data-enlighter-language="${lang}">${body}</pre>`;
 
@@ -39,6 +43,11 @@ test("образы: тег не из кэша и latest — провал, сво
   assert.match(r.detail, /apache\/kafka:4\.0\.0 вместо apache\/kafka:4\.3\.2/);
   assert.match(r.detail, /redis:latest без точного тега/);
   assert.ok(!r.detail.includes("postgres"));
+});
+
+test("образы: комментарий после тега не прячет образ от проверки", () => {
+  const r = images(new Map([["compose.yaml", "    image: apache/kafka:latest  # брокер\n"]]), cfg);
+  assert.equal(r.ok, false);
 });
 
 test("ссылки: исходник обязателен, мёртвая внешняя — провал, свои не проверяются", async () => {
@@ -69,6 +78,7 @@ function setup(html: string) {
   mkdirSync(join(dir, ".work"), { recursive: true });
   writeFileSync(join(dir, "s1.html"), html);
   writeFileSync(join(dir, "s1_meta.md"), "# m\n");
+  writeFileSync(join(dir, ".work", "run.json"), JSON.stringify({ ok: true, results: {} }));
   writeFileSync(
     join(dir, ".work", "research.json"),
     JSON.stringify({ source: "", docs: "док", plan: { key: "KRaft" } }),
@@ -155,6 +165,7 @@ test("проверка: подписка занята на переспросе 
 test("проверка: verdict ok и «оставить как есть» не валят, без типа — переспрос", async () => {
   const html = `<p>лид</p>\n${pre("bash", "# run.sh\necho")}\n<!-- output run.sh -->\n${pre("generic", "ok")}`;
   const { db, dir } = setup(html);
+  rmSync(join(dir, ".work", "run.json")); // без листа фактов: первый вызов модели — сама проверка
   const first = {
     issues: [
       { kind: "output_mismatch", verdict: "ok", quote: "q", problem: "это согласуется с выводом" },
@@ -177,7 +188,7 @@ test("проверка: verdict ok и «оставить как есть» не 
     asked.push(String(user));
     return answers.shift() ?? "";
   };
-  const rep = await gate(d, { candidate_id: 5, dir }, "s1");
+  const rep = await gate(d, { candidate_id: 5, dir }, "s1", true);
   assert.equal(asked.length, 2, "один переспрос");
   assert.match(asked[1], /скорее нюанс/);
   assert.ok(!asked[1].includes("в тексте 3"), "замечание с типом не переспрашивается");
@@ -460,4 +471,112 @@ test("сверка: без своей строки в конфиге — мод�
   );
   assert.deepEqual(c.llm.models.align, ["claude-cli:sonnet", "anthropic/claude-sonnet-5.5"]);
   assert.deepEqual(c.llm.reasoning.align, { effort: "medium" });
+});
+
+test("код упал на стенде, а в статье остался вывод прошлого прогона — провал", async () => {
+  const html = `<p>лид</p>\n${pre("bash", "# run.sh\nexit 7")}\n<!-- output run.sh -->\n${pre("generic", "старый вывод")}`;
+  const { db, dir } = setup(html);
+  writeFileSync(join(dir, ".work", "run.json"), JSON.stringify({ ok: false, results: {} }));
+  const rep = await gate(deps(db, { review: '{"issues": []}' }), { candidate_id: 5, dir }, "s1");
+  assert.deepEqual(rep.checks.code_ran, { ok: false, detail: "код не прошёл стенд" });
+  assert.equal(rep.ok, false);
+});
+
+test("смысловая проверка: массив без обёртки принимается, другая форма — ошибка, а не PASS", () => {
+  const one = { severity: "", quote: "q", problem: "p" };
+  assert.deepEqual(issuesOf([one]), [one]);
+  assert.deepEqual(issuesOf({ issues: [] }), []);
+  for (const bad of [one, { error: "лимит" }, {}, null, { issues: "нет" }])
+    assert.throws(() => issuesOf(bad), /нет списка issues/);
+});
+
+test("проверка прервана после правки: следующий такт начинает с неё, тема не снимается", async () => {
+  const html = `<p>a</p>\n${pre("bash", "# run.sh\necho real")}\n<!-- output run.sh -->\n${pre("generic", "вывод")}`;
+  const { db, dir } = setup(html);
+  const status = () =>
+    (db.prepare("SELECT status FROM candidates WHERE id = 5").get() as { status: string }).status;
+  const stop = async (from: string, to: string) => {
+    db.prepare("UPDATE candidates SET status = 'gate_failed' WHERE id = 5").run();
+    writeFileSync(
+      join(dir, ".work", "gates.json"),
+      JSON.stringify({ ok: false, checks: {}, review: [] }),
+    );
+    const d = deps(db, {});
+    d.exec = () => {
+      throw new BudgetExceeded("потолок");
+    };
+    d.llm.ask = async (stage) => {
+      if (stage !== "revise") throw new BudgetExceeded("потолок");
+      return `=====FIND ARTICLE=====\n${from}\n=====REPLACE=====\n${to}`;
+    };
+    await assert.rejects(finish(d, { candidate_id: 5, dir }, "s1"), BudgetExceeded);
+    return status();
+  };
+  assert.equal(await stop("<p>a</p>", "<p>b</p>"), "ran", "текст: сразу к проверкам");
+  assert.equal(await stop("echo real", "echo new"), "drafted", "код: сначала стенд");
+  let runs = 0;
+  const d = deps(db, { review: '{"issues": []}', revise: "" });
+  d.exec = () => ({ rc: ++runs ? 7 : 0, out: "boom", seconds: 1 });
+  d.llm.ask = async (stage) => {
+    if (stage === "fix") return '{"cause": "?", "files": {}}';
+    if (stage === "review") return '{"issues": []}';
+    throw new BudgetExceeded("потолок");
+  };
+  await assert.rejects(rework(d, { candidate_id: 5, dir }, "s1"), BudgetExceeded);
+  assert.ok(runs > 0, "переделка не верит прогону прежнего кода");
+});
+
+test("правка сломала код: число платных вызовов конечно, тема не молчит", async () => {
+  const html = `<p>a</p>\n${pre("bash", "# run.sh\nexit 7")}\n<!-- output run.sh -->\n${pre("generic", "вывод")}`;
+  const { db, dir } = setup(html);
+  writeFileSync(join(dir, ".work", "run.json"), JSON.stringify({ ok: false, results: {} }));
+  db.prepare("UPDATE candidates SET status = 'run_failed' WHERE id = 5").run();
+  const asked: string[] = [];
+  const d = deps(db, {});
+  d.exec = () => ({ rc: 7, out: "boom", seconds: 1 });
+  d.llm.ask = async (stage) => {
+    asked.push(stage);
+    db.prepare(
+      "INSERT INTO llm_calls (at, stage, model, candidate_id) VALUES ('x', ?, 'm', 5)",
+    ).run(stage);
+    return stage === "review" ? '{"issues": []}' : '{"cause": "?", "files": {}}';
+  };
+  const journal = { stats: {} as Record<string, unknown> };
+  const draft = { candidate_id: 5, dir };
+  const revised = db.prepare(
+    "INSERT INTO llm_calls (at, stage, model, candidate_id) VALUES ('x', 'revise', 'm', 5)",
+  );
+  for (let i = 0; i < cfg.gates.maxRevisionsTotal; i++) revised.run();
+  for (let tick = 0; tick < 20; tick++) {
+    sweepExhausted({ db, cfg, ids: [], journal });
+    if (tick % 2 === 0) await gate(d, draft, "s1");
+    else {
+      await finish(d, draft, "s1");
+      journal.stats = {};
+      standStuck({ db, cfg, journal }, 5);
+    }
+  }
+  assert.equal(asked.filter((s) => s === "fix").length, cfg.stand.maxFixes * 3);
+  assert.equal(asked.filter((s) => s === "review").length, 0);
+  assert.match(String(journal.stats.errors), /починки кончились/);
+  const st = db.prepare("SELECT status FROM candidates WHERE id = 5").get() as { status: string };
+  assert.equal(st.status, "run_failed", "потолок правок выбран, но упал стенд: тема не снята");
+  revised.run();
+  assert.equal(fixesLeft(db, cfg, 5), cfg.stand.maxFixes * 3, "новая правка даёт новые починки");
+});
+
+test("черновик без run.sh с выбранным потолком правок снимается: чинить на стенде нечего", async () => {
+  const html = `<p>a</p>\n${pre("bash", "# demo.sh\necho real")}\n<!-- output demo.sh -->\n${pre("generic", "вывод")}`;
+  const { db, dir } = setup(html);
+  assert.equal(await checkDraft(deps(db, {}), { candidate_id: 5, dir }, "s1"), false);
+  const revised = db.prepare(
+    "INSERT INTO llm_calls (at, stage, model, candidate_id) VALUES ('x', 'revise', 'm', 5)",
+  );
+  for (let i = 0; i < cfg.gates.maxRevisionsTotal; i++) revised.run();
+  assert.equal(await gate(deps(db, {}), { candidate_id: 5, dir }, "s1").then((r) => r.ok), false);
+  const journal = { stats: {} as Record<string, unknown> };
+  sweepExhausted({ db, cfg, ids: [], journal });
+  const st = db.prepare("SELECT status FROM candidates WHERE id = 5").get() as { status: string };
+  assert.equal(st.status, "rejected");
+  assert.equal((journal.stats.dropped as unknown[]).length, 1);
 });

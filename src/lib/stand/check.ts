@@ -59,6 +59,20 @@ export function runOnce(runSh: string, outputs: string[]): { body: string; remov
   return { body: lines.join("\n"), removed: [...removed] };
 }
 
+/**
+ * Сколько починок осталось теме после последней правки текста: три прогона по stand.maxFixes. Без предела
+ * тема с упавшим стендом платила за починку каждый такт: счётчик правок стоит, и снять её нечем.
+ */
+export function fixesLeft(db: Db, cfg: SiteConfig, id: number): number {
+  const { n } = db
+    .prepare(
+      `SELECT count(*) AS n FROM llm_calls WHERE stage = 'fix' AND candidate_id = ?
+         AND id > coalesce((SELECT max(id) FROM llm_calls WHERE stage = 'revise' AND candidate_id = ?), 0)`,
+    )
+    .get(id, id) as { n: number };
+  return Math.max(0, cfg.stand.maxFixes * 3 - n);
+}
+
 export async function checkDraft(
   deps: StandDeps,
   draft: { candidate_id: number; dir: string },
@@ -104,6 +118,7 @@ export async function checkDraft(
     });
     const bad2 = failed(results);
     if (Object.keys(bad2).length === 0 || attempt === cfg.stand.maxFixes) break;
+    if (fixesLeft(db, cfg, draft.candidate_id) === 0) break;
     const { system, user } = render(promptDirs, "fix", cfg, {
       files: [...parsed.files].map(([n, b]) => `### ${n}\n\`\`\`\n${b}\`\`\``).join("\n\n"),
       results: brief(bad2),
