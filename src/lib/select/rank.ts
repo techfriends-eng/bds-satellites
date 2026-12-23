@@ -17,7 +17,7 @@ export async function score(
   db: Db,
   cfg: SiteConfig,
   llm: Llm,
-  promptsDir: string,
+  promptDirs: string | string[],
 ): Promise<number> {
   const rows = db
     .prepare(
@@ -36,7 +36,7 @@ export async function score(
       title: r.title,
       summary: stripHtml(r.summary).replace(/\s+/g, " ").slice(0, 500),
     }));
-    const { system, user } = render(promptsDir, "select", cfg, { items: JSON.stringify(items) });
+    const { system, user } = render(promptDirs, "select", cfg, { items: JSON.stringify(items) });
     const answer = parseJson<Scored[]>(await llm.ask("select", system, user, SELECT_MAX_TOKENS));
     const known = new Set(chunk.map((r) => r.id));
     const at = nowIso();

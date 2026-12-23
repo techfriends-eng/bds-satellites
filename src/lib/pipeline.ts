@@ -492,6 +492,42 @@ export function standStuck(
   );
 }
 
+/** Шаг select: оценка новых, сверка предложений BDS, добор тем. `sat` — база `sat`, null — не настроена. */
+export async function selectStep(
+  ctx: Pick<Ctx, "db" | "cfg" | "stateDir"> & {
+    gateDeps: Pick<GateDeps, "llm" | "promptDirs">;
+    journal: { stats: Record<string, unknown> };
+  },
+  sat: Query | null,
+): Promise<void> {
+  // Сверка предложений денег не стоит: потолок или сбой модели её не отменяет, иначе уже оценённое не попадает в
+  // карточки, а решения по ним не доходят до конца недели. Ошибка оценки уходит наверх после сверки.
+  let failed: Error | null = null;
+  try {
+    await score(ctx.db, ctx.cfg, ctx.gateDeps.llm, ctx.gateDeps.promptDirs);
+  } catch (err) {
+    failed = err as Error;
+  }
+  // ADR 0005: лучшие сначала предлагаются BDS. База недоступна — без добора тем: иначе лучшее
+  // ушло бы в черновик спутника мимо BDS. Следующий отбор повторит.
+  // Режиму offers без базы делать нечего: это сбой прогона, а не тихий пропуск.
+  if (!sat && ctx.cfg.mode === "offers") throw failed ?? new Error("mode offers: нет SAT_DB_URL");
+  if (sat) {
+    try {
+      ctx.journal.stats.bds_offers = await syncBdsOffers(ctx.db, ctx.cfg, sat);
+    } catch (err) {
+      ctx.journal.stats.bds_offers_error = (err as Error).message.slice(0, 200);
+      if (ctx.cfg.mode === "offers") throw err;
+      if (failed) throw failed;
+      return;
+    }
+  }
+  if (failed) throw failed;
+  if (ctx.cfg.mode === "offers") return; // черновиков нет: темы не добираются
+  ctx.journal.stats.picked = pick(ctx.db, ctx.cfg);
+  writeFileSync(join(ctx.stateDir, SELECTED_AT), nowIso());
+}
+
 const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
   async collect(ctx) {
     const { db, cfg, journal } = ctx;
@@ -522,24 +558,7 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
     journal.stats.prefilter = prefilter(db, cfg);
   },
   async select(ctx) {
-    await score(ctx.db, ctx.cfg, ctx.gateDeps.llm, join(PKG, "prompts"));
-    // ADR 0005: лучшие сначала предлагаются BDS. База недоступна — без добора тем: иначе лучшее
-    // ушло бы в черновик спутника мимо BDS. Следующий отбор повторит.
-    const sat = await pgQuery(optionalSecret("SAT_DB_URL"));
-    // Режиму offers без базы делать нечего: это сбой прогона, а не тихий пропуск.
-    if (!sat && ctx.cfg.mode === "offers") throw new Error("mode offers: нет SAT_DB_URL");
-    if (sat) {
-      try {
-        ctx.journal.stats.bds_offers = await syncBdsOffers(ctx.db, ctx.cfg, sat);
-      } catch (err) {
-        ctx.journal.stats.bds_offers_error = (err as Error).message.slice(0, 200);
-        if (ctx.cfg.mode === "offers") throw err;
-        return;
-      }
-    }
-    if (ctx.cfg.mode === "offers") return; // черновиков нет: темы не добираются
-    ctx.journal.stats.picked = pick(ctx.db, ctx.cfg);
-    writeFileSync(join(ctx.stateDir, SELECTED_AT), nowIso());
+    await selectStep(ctx, await pgQuery(optionalSecret("SAT_DB_URL")));
   },
   async draft(ctx) {
     const { db, cfg, journal, manualDir } = ctx;
