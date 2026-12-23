@@ -41,10 +41,14 @@ jobs:
           sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
           echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" \
             | sudo tee /etc/apt/sources.list.d/docker.list
-      - name: установка стенда, дважды
+          # Особенность образа раннера: XDG_CONFIG_HOME для всех пользователей указывает в /home/runner.
+          sudo sed -i '/^XDG_CONFIG_HOME=/d' /etc/environment
+      - name: установка стенда, дважды, общий Docker не перезапущен
         run: |
+          before=$(systemctl show docker.service -p MainPID,ActiveEnterTimestamp; dpkg-query -W docker-ce)
           sudo /opt/bds-sat-ci/node_modules/bds-satellites/ops/stand-setup.sh ci
           sudo /opt/bds-sat-ci/node_modules/bds-satellites/ops/stand-setup.sh ci
+          [ "$before" = "$(systemctl show docker.service -p MainPID,ActiveEnterTimestamp; dpkg-query -W docker-ce)" ]
       - name: проверка стенда
         run: sudo /opt/bds-sat-ci/node_modules/bds-satellites/ops/stand-check.sh ci
       - name: проверка ловит открытый стенд
@@ -61,3 +65,4 @@ jobs:
         run: |
           sudo journalctl --no-pager -n 150 -u 'bds-sat-ci-stand*' || true
           sudo journalctl --no-pager -n 80 _UID="$(id -u bds-sat-stand)" || true
+          sudo journalctl --no-pager -n 40 -t systemd | grep -i stand || true

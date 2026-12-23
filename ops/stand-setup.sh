@@ -13,13 +13,12 @@ UNITS="$(cd "$(dirname "$0")" && pwd)/stand"
 id "$SU" >/dev/null 2>&1 || { echo "нет пользователя сайта $SU" >&2; exit 1; }
 
 if ! { command -v newuidmap && command -v slirp4netns && command -v dockerd-rootless-setuptool.sh; } >/dev/null; then
+  # Версия ровно та, что у общего Docker: более новый пакет потянул бы обновление docker-ce, а с ним перезапуск всех
+  # контейнеров хоста. У docker.io из Ubuntu такого пакета нет, скрипты rootless там лежат иначе.
+  ver=$(dpkg-query -W -f '${Version}' docker-ce 2>/dev/null) || { echo "Docker на хосте не из пакета docker-ce: отказ" >&2; exit 1; }
   apt-get update -qq
-  # Пакет есть только в репозитории Docker; у docker.io из Ubuntu скрипты rootless лежат иначе.
-  apt-cache show docker-ce-rootless-extras >/dev/null 2>&1 || {
-    echo "нет пакета docker-ce-rootless-extras: на хосте нужен репозиторий download.docker.com" >&2
-    exit 1
-  }
-  apt-get install -y -qq uidmap slirp4netns docker-ce-rootless-extras
+  apt-get install -y -qq uidmap slirp4netns "docker-ce-rootless-extras=$ver"
+  [ "$(dpkg-query -W -f '${Version}' docker-ce)" = "$ver" ] || echo "ВНИМАНИЕ: docker-ce обновился, проверь контейнеры хоста" >&2
 fi
 
 # --add-subids-for-system: системному пользователю диапазон subuid сам не выдаётся, без него rootless Docker не стартует.
@@ -44,7 +43,8 @@ systemctl daemon-reload
 loginctl enable-linger "$U"
 for _ in $(seq 20); do [ -S "/run/user/$uid/bus" ] && break; sleep 1; done
 
-as() { (cd "$HOME_U" && runuser -u "$U" -- env HOME="$HOME_U" PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+# env -i: чужие XDG_CONFIG_HOME и DOCKER_HOST из сеанса администратора увели бы установку в его каталоги.
+as() { (cd "$HOME_U" && runuser -u "$U" -- env -i USER="$U" HOME="$HOME_U" PATH=/usr/sbin:/usr/bin:/sbin:/bin \
   XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@"); }
 as systemctl --user cat docker.service >/dev/null 2>&1 || as dockerd-rootless-setuptool.sh install
 as systemctl --user enable --now docker.service
