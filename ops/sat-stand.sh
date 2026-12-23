@@ -9,6 +9,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 DISK_MAX_MB=12288
 FREE_MIN_MB=12288
 CLEAN_S=180
+DOCKER_S=60
 # Сколько ждать чужой прогон. Вместе с самим прогоном и уборкой меньше RuntimeMaxSec юнита.
 WAIT_S=1200
 ATTEST_LOCK=/run/bds-sat-attest/run.lock
@@ -48,11 +49,11 @@ timeout -k 5 "$CLEAN_S" rootlesskit bash -ec '
   find "$1" -mindepth 1 -maxdepth 1 ! \( -name docker -type d \) -exec rm -rf {} +
   mkdir -p "$1/docker"
   find "$1/docker" -mindepth 1 -maxdepth 1 ! \( \( -name image -o -name overlay2 -o -name containerd \) -type d \) -exec rm -rf {} +
-  free() { df -m --output=avail "$1" | tail -1; }
-  { [ "$(du -sm "$1/docker" | cut -f1)" -lt "$2" ] && [ "$(free "$1")" -ge "$3" ]; } || rm -rf "$1"/docker/*
+  avail() { df -m --output=avail "$1" | tail -1; }
+  { [ "$(du -sm "$1/docker" | cut -f1)" -lt "$2" ] && [ "$(avail "$1")" -ge "$3" ]; } || rm -rf "$1"/docker/*
   ' _ "$STATE_DIRECTORY" "$DISK_MAX_MB" "$FREE_MIN_MB" </dev/null >&2 9>&- ||
   refuse "хранилище стенда не убралось, следующий вызов продолжит; причина в журнале юнита"
-free=$(df -m --output=avail "$STATE_DIRECTORY" | tail -1)
+free=$(df -m --output=avail "$STATE_DIRECTORY" | tail -1) || refuse "df на progon не ответил, причина в журнале юнита"
 [ "$free" -ge "$FREE_MIN_MB" ] ||
   refuse "на progon свободно $((free)) МБ, нужно $FREE_MIN_MB: своё стенд стёр, место занято чужим"
 
@@ -67,7 +68,8 @@ for _ in 1 2; do
   dockerd-rootless.sh --data-root "$data" --exec-opt native.cgroupdriver=systemd \
     </dev/null >&2 9>&- &
   dockerd=$!
-  for _ in $(seq 60); do
+  deadline=$((SECONDS + DOCKER_S))
+  while [ "$SECONDS" -lt "$deadline" ]; do
     timeout 5 docker version >/dev/null 2>&1 && break 2
     kill -0 "$dockerd" 2>/dev/null || break
     sleep 1

@@ -234,8 +234,9 @@ test("пределы времени вложены: очередь и прого
   const unitMs = Number(/^RuntimeMaxSec=(\d+)min$/m.exec(unit)?.[1]) * 60_000;
   const script = readFileSync(join("ops", "sat-stand.sh"), "utf8");
   const sec = (name: string) => Number(new RegExp(`^${name}=(\\d+)$`, "m").exec(script)?.[1]);
-  // До прогона: очередь, уборка хранилища, 10 с на systemd и две попытки Docker по минуте. После: минута на уборку и минута запаса.
-  const around = (sec("WAIT_S") + sec("CLEAN_S") + 10 + 2 * 60 + 60 + 60) * 1000;
+  // До прогона: очередь, уборка хранилища, 10 с на systemd и две попытки Docker с последней проверкой до 5 с. После: минута на уборку и минута запаса.
+  const around =
+    (sec("WAIT_S") + sec("CLEAN_S") + 10 + 2 * (sec("DOCKER_S") + 6) + 5 + 60 + 60) * 1000;
   assert.ok(STAND_BUDGET_MS + around < unitMs, `${STAND_BUDGET_MS} + ${around} и ${unitMs}`);
   assert.ok(unitMs < CALL_TIMEOUT_MS);
 });
@@ -257,7 +258,7 @@ test("Docker стенда упал при старте сети: второй з
       "bash",
       [
         "-c",
-        `set -euo pipefail; data=x; refuse() { echo refuse; exit 0; }; exec 9</dev/null\n${loop}\necho ok`,
+        `set -euo pipefail; data=x; DOCKER_S=60; refuse() { echo refuse; exit 0; }; exec 9</dev/null\n${loop}\necho ok`,
       ],
       {
         env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
