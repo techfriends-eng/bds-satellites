@@ -15,10 +15,14 @@ import type { Db } from "../store/db.ts";
 
 export const BDS_DECLINED = "bds_declined";
 
-/** Предложение, которое Stack Radar так и не показал, спутник через столько дней забирает сам. */
+/**
+ * Предложение без ответа спутник через столько дней забирает сам. Отсчёт — от показа карточки, а пока её не было, от
+ * предложения: карточки уходят по несколько штук, и показанная на 13-й день иначе уехала бы спутнику с живыми
+ * кнопками. Просроченную карточку Stack Radar закрывает сам (`expired`, 7 дней), это страховка на его простой.
+ */
 export const OFFER_FALLBACK_DAYS = 14;
 
-export const OFFER_SELECT_SQL = `SELECT url_hash, status, offered_at FROM sat.bds_offers WHERE url_hash = ANY($1)`;
+export const OFFER_SELECT_SQL = `SELECT url_hash, status, offered_at, card_sent_at FROM sat.bds_offers WHERE url_hash = ANY($1)`;
 
 export const OFFER_INSERT_SQL = `INSERT INTO sat.bds_offers
   (site, candidate_id, url, url_hash, title, summary, source_id, source_kind, score_relevance, score_depth, reason)
@@ -67,7 +71,12 @@ export async function syncBdsOffers(
   if (rows.length === 0) return stats;
 
   const res = (await query(OFFER_SELECT_SQL, [rows.map((r) => r.url_hash)])) as {
-    rows: { url_hash: string; status: string; offered_at: string | Date }[];
+    rows: {
+      url_hash: string;
+      status: string;
+      offered_at: string | Date;
+      card_sent_at?: string | Date | null;
+    }[];
   };
   const known = new Map(res.rows.map((r) => [r.url_hash, r]));
   const setStatus = db.prepare("UPDATE candidates SET status = ? WHERE id = ?");
@@ -106,11 +115,14 @@ export async function syncBdsOffers(
     if (offer.status === "approved") {
       setStatus.run("radar", r.id);
       stats.bds++;
-    } else if (offer.status === "pending" && new Date(offer.offered_at).getTime() > fallback) {
+    } else if (
+      offer.status === "pending" &&
+      new Date(offer.card_sent_at ?? offer.offered_at).getTime() > fallback
+    ) {
       if (r.status !== "bds_offer") setStatus.run("bds_offer", r.id);
       stats.pending++;
     } else {
-      // rejected, expired или не показан за OFFER_FALLBACK_DAYS: материал у спутника,
+      // rejected, expired или без ответа за OFFER_FALLBACK_DAYS: материал у спутника,
       // в режиме offers спутника нет — тема снята.
       if (cfg.mode === "offers") {
         decline.run(r.id);
