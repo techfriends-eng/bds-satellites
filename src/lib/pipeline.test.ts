@@ -405,9 +405,9 @@ test("rework --force: удалённый пост отвязан, пост в к
   const d1 = Number(dr.run(c1, 9225, "deleted").lastInsertRowid);
   const d2 = Number(dr.run(c2, 9226, "trash").lastInsertRowid);
   assert.equal(forgetDeletedPost(db, d1), true);
-  assert.equal(forgetDeletedPost(db, d2), false);
+  assert.equal(forgetDeletedPost(db, d2), true, "пост в корзине сам не выйдет");
   const row = (id: number) =>
     db.prepare("SELECT wp_post_id, wp_url, wp_status FROM drafts WHERE id = ?").get(id) as object;
   assert.deepEqual({ ...row(d1) }, { wp_post_id: null, wp_url: null, wp_status: null });
-  assert.deepEqual({ ...row(d2) }, { wp_post_id: 9226, wp_url: "u", wp_status: "trash" });
+  assert.deepEqual({ ...row(d2) }, { wp_post_id: null, wp_url: null, wp_status: null });
 });

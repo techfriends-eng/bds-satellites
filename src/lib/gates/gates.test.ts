@@ -639,3 +639,22 @@ test("правка, которая добавляет run.sh, не вправе 
   const { d, draft } = await withoutRunSh(swap);
   await assert.rejects(reviseOnce(d, draft, "s1"), /пропали demo\.py/);
 });
+
+test("ссылки: адрес с & запрашивается настоящим, таймаут не считается мёртвой ссылкой", async () => {
+  const html = '<a href="https://src/a">и</a><a href="https://x/?a=1&amp;b=2">x</a>';
+  const seen: string[] = [];
+  const timeout = Object.assign(new Error("timed out"), { name: "TimeoutError" });
+  const slow = await links(html, "https://src/a", "kafka-school.ru", async (u) => {
+    seen.push(u);
+    if (u.includes("x/")) throw timeout;
+    return 200;
+  });
+  assert.deepEqual(seen, ["https://src/a", "https://x/?a=1&b=2", "https://x/?a=1&b=2"]);
+  assert.equal(slow.ok, true);
+  assert.match(slow.detail, /не провал.*timed out/);
+  const gone = await links(html, "https://src/a", "kafka-school.ru", async (u) => {
+    if (u.includes("x/")) throw new TypeError("fetch failed", { cause: { code: "ENOTFOUND" } });
+    return 200;
+  });
+  assert.equal(gone.ok, false, "домена нет — ссылка мёртвая");
+});

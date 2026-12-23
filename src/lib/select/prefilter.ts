@@ -8,7 +8,9 @@ import { CANDIDATE_COLS, type Db } from "../store/db.ts";
  * и причину.
  */
 
-const PRERELEASE = /(?:\brc\d*\b|-rc\d*|alpha|beta|preview|snapshot|\bm\d+\b)/i;
+// Вторая часть — запись PEP 440 без разделителя: «3.15.0a3», «3.0.0rc1», «2.1.0.dev4».
+const PRERELEASE =
+  /(?:\brc\d*\b|-rc\d*|alpha|beta|preview|snapshot|\bm\d+\b|\d\.\d+(?:a|b|rc|\.dev)\d+\b)/i;
 
 /** YouTube Shorts: в ленте канала ссылка /shorts/<id>; в коротком ролике нет текста на статью. */
 const SHORTS = /youtube\.com\/shorts\//i;

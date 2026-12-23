@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { externalLinks } from "./bds.ts";
 import { dedupUrl, distance, simhash, urlHash, words } from "./keys.ts";
 
 test("ключ URL: utm, хвосты лент, www, слэш, порядок параметров", () => {
@@ -35,4 +36,11 @@ test("simhash: почти-дубль близко, другой текст да�
 
 test("слова: теги отброшены, кириллица и цифры остаются", () => {
   assert.deepEqual(words("<p>Kafka 4.3 — кластер</p>"), ["kafka", "4", "3", "кластер"]);
+});
+
+test("ссылка поста BDS с двумя параметрами совпадает с кандидатом", () => {
+  for (const amp of ["&amp;", "&#038;"])
+    assert.deepEqual(externalLinks(`<a href="https://x.dev/p?a=1${amp}b=2">x</a>`, "own.ru"), [
+      "https://x.dev/p?a=1&b=2",
+    ]);
 });

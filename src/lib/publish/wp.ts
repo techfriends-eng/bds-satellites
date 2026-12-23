@@ -301,7 +301,7 @@ async function publishOnce(deps: PublishDeps, draft: DraftRef, slug: string): Pr
   for (const img of [...schemes, ...(preview ? [preview] : [])]) {
     const file = join(draft.dir, img.file);
     if (!uploaded[img.file]) {
-      if (!existsSync(file)) continue; // картинки нет — плейсхолдер остаётся, линтер published это поймает
+      if (!existsSync(file)) continue; // картинки нет — плейсхолдер остаётся, в расписание не ставим
       const media = await wp.uploadMedia(
         { filePath: file, filename: img.file, altText: img.alt },
         creds,
@@ -365,6 +365,8 @@ async function publishOnce(deps: PublishDeps, draft: DraftRef, slug: string): Pr
   // Номер поста — в базу сразу, до расписания: иначе сбой расписания каждым тактом плодил новый пост.
   save(entry);
   see(fingerprint(await deps.snapshot(entry.id)));
+  // Схема не нарисовалась — запись ждёт её черновиком: по расписанию она вышла бы с битой картинкой.
+  if (content.includes('src="TODO_IMAGE/')) return entry;
   const saved = await schedule(deps, entry, report);
   save(saved);
   return saved;

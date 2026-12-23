@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -718,4 +718,16 @@ test("снимок поста: context=edit; ответ без raw — ошиб�
     postSnapshot("https://k", creds, 7, answer({ status: "draft", content: { rendered: "C" } })),
     /нет content.raw/,
   );
+});
+
+test("схемы нет — запись ждёт черновиком, с готовой схемой встаёт в расписание", async () => {
+  const s = editing("future");
+  rmSync(join(s.dir, "s1_scheme1.jpg"));
+  await s.go();
+  assert.equal(s.post.status, "draft");
+  assert.ok(!s.writes.includes("schedule"));
+  writeFileSync(join(s.dir, "s1_scheme1.jpg"), "jpg");
+  await s.go();
+  assert.equal(s.post.status, "future");
+  assert.ok(!s.post.content.includes("TODO_IMAGE"));
 });

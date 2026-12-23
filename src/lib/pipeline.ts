@@ -344,16 +344,16 @@ function deleteDenied(err: unknown): boolean {
 }
 
 /**
- * `sat rework <id> --force` возвращает тему: пост, удалённый в WP (`deleted`), к ней больше не
- * привязан, и публикация создаёт новый. Без этого правка проходила гейты, а publish снова
- * снимал тему на 404 (04.12 spark 562, пост 9225). Пост в корзине (`trash`) не трогаем: его
- * обновляет updateEntry. true — ссылка сброшена.
+ * `sat rework <id> --force` возвращает тему: пост, удалённый в WP (`deleted`) или отправленный в
+ * корзину вместе со снятой темой (`trash`), к ней больше не привязан, и публикация создаёт новый.
+ * Без этого правка проходила гейты, а publish снова снимал тему на 404 (04.12 spark 562, пост 9225),
+ * либо каждым тактом обновлял пост в корзине, и статья не выходила никогда. true — ссылка сброшена.
  */
 export function forgetDeletedPost(db: Db, draftId: number): boolean {
   return (
     db
       .prepare(
-        "UPDATE drafts SET wp_post_id = NULL, wp_url = NULL, wp_status = NULL, wp_seen = NULL WHERE id = ? AND wp_status = 'deleted'",
+        "UPDATE drafts SET wp_post_id = NULL, wp_url = NULL, wp_status = NULL, wp_seen = NULL WHERE id = ? AND wp_status IN ('deleted', 'trash')",
       )
       .run(draftId).changes > 0
   );
