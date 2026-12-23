@@ -166,6 +166,12 @@ test("сторож sat: база зависла или отказала на л�
   assert.deepEqual(satChecks(`${SAT_ROWS}\n  *) exit 1 ;;\nesac`), down);
 });
 
+test("сторож sat: отказ базы, затем восстановление — следующий такт снимает sat_db", () => {
+  const level = (rows: string[]) => rows.find((r) => r.startsWith("sat_db|"))?.split("|")[1];
+  assert.equal(level(satChecks("exit 2")), "crit");
+  assert.equal(level(satChecks(`${SAT_ROWS}\n  *) echo 0 ;;\nesac`)), "ok");
+});
+
 test("сторож sat: у каждого запроса предел времени и остановка на ошибке; кластер уже лежит — запросов нет", () => {
   const dir = mkdtempSync(join(tmpdir(), "sat-argv-"));
   const log = join(dir, "argv");
