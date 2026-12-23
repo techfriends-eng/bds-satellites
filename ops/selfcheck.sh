@@ -48,6 +48,10 @@ if [ "$mode" != offers ]; then
     check "docker доступен" docker info
     check "образ bds-sat-visuals:$(cat "$PKG/VERSION")" docker image inspect "bds-sat-visuals:$(cat "$PKG/VERSION")"
   fi
+  # ADR 0009: код статьи запускает отдельный пользователь. Полная проверка изоляции — ops/stand-check.sh от root.
+  if [ -n "${SAT_STAND_SOCKET:-}" ]; then
+    check "сокет стенда $SAT_STAND_SOCKET" test -S "$SAT_STAND_SOCKET" -a -w "$SAT_STAND_SOCKET"
+  fi
   need+=(WP_URL WP_USER WP_APP_PASSWORD)
 fi
 for v in "${need[@]}"; do

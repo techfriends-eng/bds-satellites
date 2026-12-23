@@ -2,7 +2,14 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { badNames, runStand, shellExec, type Exec, type RunResults } from "../stand/runner.ts";
+import {
+  badNames,
+  runStand,
+  shellExec,
+  type Exec,
+  type RunResults,
+  type StepResult,
+} from "../stand/runner.ts";
 import { dockerCli, finalizePreview, renderScheme, type SchemeTheme } from "../visuals/render.ts";
 
 /**
@@ -11,7 +18,8 @@ import { dockerCli, finalizePreview, renderScheme, type SchemeTheme } from "../v
  * сайта) отвечает одним JSON в stdout. Секреты сайта на progon не нужны: код статьи, схемы и
  * готовый файл модели приходят в запросе.
  *
- * Без SAT_STAND_HOST всё идёт локально, как до ADR 0007.
+ * Без SAT_STAND_HOST всё идёт локально, как до ADR 0007. С SAT_STAND_SOCKET (ADR 0009) код статьи запускает
+ * отдельный пользователь этого же хоста, картинки остаются локальными.
  */
 
 /** Прогон кода статьи: тот же контракт, что у runStand. */
@@ -101,6 +109,59 @@ export function sshTransport(host: string): Transport {
   };
 }
 
+/** Клиент сокета отдельным процессом: конвейер вызывает шаг синхронно, а net — нет. */
+const SOCKET_CLIENT = `
+const s = require("node:net").connect({ path: process.argv[1], allowHalfOpen: true });
+s.on("error", (e) => { console.error(e.message); process.exitCode = 1; });
+process.stdin.pipe(s);
+s.pipe(process.stdout);
+`;
+
+/**
+ * Стенд от отдельного пользователя на этом же хосте (ADR 0009): systemd на каждое подключение запускает
+ * ops/sat-stand.sh. Окружение сайта клиенту не передаётся.
+ */
+export function socketTransport(path: string, timeoutMs = CALL_TIMEOUT_MS): Transport {
+  return (input) => {
+    const r = spawnSync(process.execPath, ["-e", SOCKET_CLIENT, path], {
+      input,
+      env: {},
+      encoding: "utf8",
+      timeout: timeoutMs,
+      killSignal: "SIGKILL",
+      maxBuffer: 256 * 1024 * 1024,
+    });
+    return {
+      rc: r.status ?? 1,
+      out: r.stdout ?? "",
+      err: (r.stderr ?? "") + (r.error?.message ?? ""),
+    };
+  };
+}
+
+/**
+ * Ответ стенда — чужие данные: код статьи и процесс, который собирает ответ, работают от одного пользователя.
+ * Берутся только ожидаемые файлы, у каждого — число и строка; остальное — отказ.
+ */
+export function standResults(raw: unknown, outputs: string[]): RunResults {
+  if (typeof raw !== "object" || raw === null) throw new Error("хост стенда: results не объект");
+  const allowed = new Set(["run.sh", "_down", ...outputs]);
+  const entries = Object.entries(raw).map(([name, step]): [string, StepResult] => {
+    const { rc, out, seconds } = (step ?? {}) as Record<string, unknown>;
+    if (
+      !allowed.has(name) ||
+      !Number.isInteger(rc) ||
+      typeof out !== "string" ||
+      !Number.isFinite(seconds)
+    )
+      throw new Error(`хост стенда: негодный результат ${JSON.stringify(name).slice(0, 80)}`);
+    return [name, { rc: rc as number, out, seconds: seconds as number }];
+  });
+  if (!entries.some(([name]) => name === "run.sh"))
+    throw new Error("хост стенда: в ответе нет результата run.sh");
+  return Object.fromEntries(entries);
+}
+
 /**
  * Хост стенда выключен (progon гасит сторож простоя): ssh вернёт 255. Тогда up (ops/progon-up.sh, AWS
  * start + ожидание ssh) и ещё одна попытка. Остальные ошибки — сразу наверх: шаг запишет их в журнал,
@@ -134,7 +195,7 @@ export function remoteStand(version: string, transport: Transport, up?: () => vo
       up,
     );
     if (!("results" in res)) throw new Error("хост стенда: в ответе нет results");
-    return res.results;
+    return standResults(res.results, outputs);
   };
 }
 
@@ -177,6 +238,17 @@ export function shellUp(cmd: string | undefined): (() => void) | undefined {
     const r = shellExec(cmd, process.cwd(), process.env, 10 * 60_000);
     if (r.rc !== 0) throw new Error(`не включился хост стенда: ${r.out.trim().slice(-300)}`);
   };
+}
+
+/** Где идёт стенд, по env сайта. undefined — локально от пользователя сайта (ADR 0008). */
+export function standFromEnv(
+  version: string,
+  env: NodeJS.ProcessEnv = process.env,
+): StandRunner | undefined {
+  const { SAT_STAND_HOST: host, SAT_STAND_SOCKET: socket } = env;
+  if (host && socket) throw new Error("заданы и SAT_STAND_HOST, и SAT_STAND_SOCKET: нужен один");
+  if (socket) return remoteStand(version, socketTransport(socket));
+  return host ? remoteStand(version, sshTransport(host), shellUp(env.SAT_STAND_UP)) : undefined;
 }
 
 export type ServeDeps = { version: string; base: string; stand?: StandRunner; visuals?: Visuals };

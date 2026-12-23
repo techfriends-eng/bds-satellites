@@ -66,7 +66,7 @@ import { generatePreview, parseVisuals, PreviewFailed } from "@techfriends-eng/t
 import { forgetSchemes } from "./visuals/render.ts";
 import {
   localVisuals,
-  remoteStand,
+  standFromEnv,
   remoteVisuals,
   serveMain,
   shellUp,
@@ -1126,6 +1126,7 @@ export async function main(argv: string[]): Promise<number> {
     command,
   );
   // ADR 0007: стенд и картинки на progon по ssh. Без SAT_STAND_HOST — локально, как раньше.
+  // ADR 0009: SAT_STAND_SOCKET — только стенд, от отдельного пользователя этого хоста.
   const standHost = process.env.SAT_STAND_HOST;
   const standUp = shellUp(process.env.SAT_STAND_UP);
   const ctx: Ctx = {
@@ -1144,7 +1145,7 @@ export async function main(argv: string[]): Promise<number> {
       ? remoteVisuals(VERSION, sshTransport(standHost), standUp)
       : localVisuals(`bds-sat-visuals:${VERSION}`, localUid()),
     gateDeps: {
-      stand: standHost ? remoteStand(VERSION, sshTransport(standHost), standUp) : undefined,
+      stand: standFromEnv(VERSION),
       db,
       cfg,
       llm,

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -9,6 +10,9 @@ import {
   remoteStand,
   remoteVisuals,
   serve,
+  socketTransport,
+  standFromEnv,
+  standResults,
   type Request,
   type StandRunner,
   type Transport,
@@ -125,4 +129,75 @@ test("callRemote: ошибка шага и сбой ssh — исключение
     /код 255: no route/,
   );
   assert.throws(() => callRemote(() => ({ rc: 0, out: "<html>", err: "" }), req), /не JSON/);
+});
+
+test("ответ стенда — чужие данные: лишние имена и не те типы не проходят", () => {
+  const ok = { "run.sh": { rc: 0, out: "ok", seconds: 1 } };
+  const bad: unknown[] = [
+    null,
+    [],
+    {},
+    { "main.py": ok["run.sh"] },
+    { ...ok, "../run.json": ok["run.sh"] },
+    { "run.sh": { rc: "0", out: "ok", seconds: 1 } },
+    { "run.sh": { rc: 0, out: ["ok"], seconds: 1 } },
+    { "run.sh": null },
+  ];
+  for (const raw of bad)
+    assert.throws(
+      () => standResults(raw, ["run.sh", "main.py"]),
+      /хост стенда/,
+      JSON.stringify(raw),
+    );
+  const extra = { ...ok, _down: { rc: 0, out: "", seconds: 1, group: 7, html: "<b>" } };
+  assert.deepEqual(standResults(extra, ["run.sh"]), {
+    ...ok,
+    _down: { rc: 0, out: "", seconds: 1 },
+  });
+});
+
+test("сокет: большой запрос и ответ доходят целиком", async () => {
+  const path = join(base(), "stand.sock");
+  // Сервер отдельным процессом: клиент синхронный и занял бы цикл событий теста.
+  const server = spawn(
+    process.execPath,
+    [
+      "-e",
+      `require("node:net").createServer({ allowHalfOpen: true }, (c) => {
+         const parts = [];
+         c.on("data", (d) => parts.push(d));
+         c.on("end", () => c.end(Buffer.concat(parts).toString().toUpperCase()));
+       }).listen(process.argv[1], () => console.log("up"));`,
+      path,
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  try {
+    await new Promise((up) => server.stdout.once("data", up));
+    const input = "ы".repeat(3_000_000);
+    const r = socketTransport(path)(input);
+    assert.equal(r.rc, 0, r.err);
+    assert.equal(r.out, "Ы".repeat(3_000_000));
+  } finally {
+    server.kill();
+  }
+  const gone = socketTransport(join(base(), "нет.sock"))("{}");
+  assert.notEqual(gone.rc, 0);
+  assert.match(gone.err, /ENOENT/);
+});
+
+test("standFromEnv: по умолчанию локально; сокет недоступен — ошибка, а не запуск от пользователя сайта", () => {
+  assert.equal(standFromEnv(V, {}), undefined);
+  const socket = join(base(), "нет.sock");
+  const stand = standFromEnv(V, { SAT_STAND_SOCKET: socket })!;
+  const mark = join(base(), "ran");
+  assert.throws(
+    () => stand("sat-kafka-1", new Map([["run.sh", `touch ${mark}`]]), ["run.sh"], ""),
+    /ENOENT/,
+  );
+  assert.equal(existsSync(mark), false);
+  assert.throws(
+    () => standFromEnv(V, { SAT_STAND_SOCKET: socket, SAT_STAND_HOST: "progon" }),
+    /нужен один/,
+  );
 });

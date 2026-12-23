@@ -1,0 +1,58 @@
+# Стенд ADR 0009 на настоящем systemd и Docker: код статьи не читает секреты ни напрямую, ни через Docker.
+# Только при правке стенда: прогон ставит пакеты и качает образ, на каждом PR он не нужен.
+name: stand-sandbox
+on:
+  pull_request:
+    paths:
+      - ops/sat-stand.sh
+      - ops/stand-*.sh
+      - ops/stand/**
+      - src/lib/remote/**
+      - src/lib/stand/**
+      - .github/workflows/stand-sandbox.yml
+
+permissions:
+  contents: read
+
+jobs:
+  sandbox:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: сайт ci, как его ставит install-site.sh
+        run: |
+          # Юнит стенда ищет node в обычном PATH, а setup-node ставит его в каталог раннера.
+          sudo install -m 755 "$(command -v node)" /usr/local/bin/node
+          sudo useradd --system --create-home --home-dir /var/lib/bds-sat-ci --shell /bin/bash bds-sat-ci
+          sudo chmod 750 /var/lib/bds-sat-ci
+          sudo usermod -aG docker bds-sat-ci
+          echo 'WP_APP_PASSWORD=ci-not-a-secret' | sudo install -m 640 -o root -g bds-sat-ci /dev/stdin /etc/bds-sat-ci.env
+          sudo mkdir -p /opt/bds-sat-ci/node_modules
+          sudo cp -r . /opt/bds-sat-ci/node_modules/bds-satellites
+          sudo chown -R bds-sat-ci: /opt/bds-sat-ci
+      - name: установка стенда, дважды
+        run: |
+          sudo /opt/bds-sat-ci/node_modules/bds-satellites/ops/stand-setup.sh ci
+          sudo /opt/bds-sat-ci/node_modules/bds-satellites/ops/stand-setup.sh ci
+      - name: проверка стенда
+        run: sudo /opt/bds-sat-ci/node_modules/bds-satellites/ops/stand-check.sh ci
+      - name: проверка ловит открытый стенд
+        run: |
+          sudo chmod 644 /etc/bds-sat-ci.env
+          if out=$(sudo /opt/bds-sat-ci/node_modules/bds-satellites/ops/stand-check.sh ci); then
+            echo "$out"; echo "открытый файл секретов не замечен"; exit 1
+          fi
+          grep -q 'ОТКРЫТО env напрямую' <<<"$out"
+          grep -q 'ОТКРЫТО env через том' <<<"$out"
+          grep -q 'FAIL читаются всеми: .*/etc/bds-sat-ci.env' <<<"$out"
+      - name: журнал при сбое
+        if: failure()
+        run: |
+          sudo journalctl --no-pager -n 150 -u 'bds-sat-ci-stand*' || true
+          sudo journalctl --no-pager -n 80 _UID="$(id -u bds-sat-stand)" || true
