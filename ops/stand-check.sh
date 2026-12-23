@@ -18,10 +18,11 @@ verdict() { if [ "$1" = 0 ]; then echo "OK   $2"; else bad "$3"; fi; } # <0 — 
 [ -s "/etc/$SU.env" ] || { echo "нет /etc/$SU.env: проверять нечего" >&2; exit 2; }
 rc=0; [ "$(id -nG "$U")" = "$U" ] || rc=1
 verdict "$rc" "$U без лишних групп" "$U в группах: $(id -nG "$U")"
-# Секреты с правами «читают все» не закроет никакой отдельный пользователь.
-open=$(runuser -u "$U" -- find /etc /opt /var/lib /srv -xdev -type f \
+# Секреты с правами «читают все» не закроет никакой отдельный пользователь. Три уровня: там лежат env проектов и
+# состояние сайтов, глубже — примеры из чужих пакетов.
+open=$(runuser -u "$U" -- find /etc /opt /var/lib /srv -xdev -maxdepth 3 -type f \
   \( -name '*.env' -o -name '*.env.*' -o -name 'state.db' -o -name '.git-credentials' -o -name 'id_*' \) \
-  ! -name '*.example' ! -name '*.pub' ! -path '*/node_modules/*' ! -path "/var/lib/$U/*" -readable 2>/dev/null || true)
+  ! -name '*.example' ! -name '*.pub' ! -path "/var/lib/$U/*" -readable 2>/dev/null || true)
 rc=0; [ -z "$open" ] || rc=1
 verdict "$rc" "файлов с секретами, открытых всем, нет" "читаются всеми: ${open//$'\n'/ }"
 
