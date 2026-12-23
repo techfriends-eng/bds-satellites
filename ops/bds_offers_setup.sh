@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS sat.bds_offers (
   card_sent_at    timestamptz
 );
 CREATE INDEX IF NOT EXISTS bds_offers_status ON sat.bds_offers (status);
-GRANT SELECT, INSERT, UPDATE ON sat.bds_offers TO sat_writer;
+REVOKE UPDATE ON sat.bds_offers FROM sat_writer;
+GRANT SELECT, INSERT, UPDATE (status, decided_at) ON sat.bds_offers TO sat_writer;
 GRANT USAGE ON SEQUENCE sat.bds_offers_id_seq TO sat_writer;
 GRANT SELECT ON sat.bds_offers TO sat_hub;
 SQL

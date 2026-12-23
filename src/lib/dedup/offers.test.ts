@@ -9,6 +9,7 @@ import {
   OFFER_INSERT_SQL,
   OFFER_PENDING_SQL,
   OFFER_SELECT_SQL,
+  OFFER_TAKEN_LIST_SQL,
   OFFER_TAKEN_SQL,
   syncBdsOffers,
 } from "./offers.ts";
@@ -57,6 +58,12 @@ function fakeSat(
     }
     const pending = () => Object.keys(rows).filter((h) => rows[h].status === "pending");
     if (sql === OFFER_PENDING_SQL) return { rows: pending().map((h) => ({ url_hash: h })) };
+    if (sql === OFFER_TAKEN_LIST_SQL)
+      return {
+        rows: Object.keys(rows)
+          .filter((h) => rows[h].status === "taken")
+          .map((h) => ({ url_hash: h })),
+      };
     const hashes = params[0] as string[];
     if (sql === OFFER_TAKEN_SQL) {
       const hit = pending().filter((h) => hashes.includes(h));
@@ -143,6 +150,20 @@ test("карточка показана недавно — спутник ждё
   assert.equal(status(db, "https://y/shown"), "bds_offer");
   assert.equal(status(db, "https://y/forgotten"), "new");
   assert.match(OFFER_SELECT_SQL, /card_sent_at/);
+});
+
+test("занятую BDS тему не берёт и сайт, оценивший её ниже порога предложений", async () => {
+  const db = seed([
+    ["https://y/taken", 7, 6, "new"],
+    ["https://y/free", 7, 6, "new"],
+  ]);
+  const sat = fakeSat({
+    [urlHash("https://y/taken")]: { status: "taken", offered_at: "2026-11-20" },
+  });
+  const stats = await syncBdsOffers(db, cfg, sat.query, new Date("2026-11-23"));
+  assert.equal(stats.bds, 1);
+  assert.equal(status(db, "https://y/taken"), "radar");
+  assert.equal(status(db, "https://y/free"), "new");
 });
 
 test("пороги по умолчанию 8/6 (автор 2026-11-27), лимит 3, режим site", () => {

@@ -1,4 +1,5 @@
 import type { Db } from "../store/db.ts";
+import { markBds } from "./bds.ts";
 import { urlHash } from "./keys.ts";
 
 /**
@@ -42,5 +43,7 @@ export async function markRadar(db: Db, takenUrls: QueryUrls): Promise<number> {
     "UPDATE candidates SET status = 'new', skip_reason = NULL WHERE id = ?",
   );
   for (const r of held) if (!taken.has(r.url_hash)) release.run(r.id);
+  // Пока тема ждала у Stack Radar, BDS мог разобрать материал: сверка с его ссылками снятые темы не видела.
+  markBds(db);
   return n;
 }

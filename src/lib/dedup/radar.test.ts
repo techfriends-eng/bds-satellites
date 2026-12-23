@@ -35,6 +35,16 @@ test("предложенную новость отклонили: тема во�
   assert.equal(row("https://y/longread").status, "radar");
 });
 
+test("пока тема ждала, BDS разобрал материал: спутнику она не возвращается", async () => {
+  const { db, row } = pool([["https://y/linked", "new", null]]);
+  await markRadar(db, async () => ["https://y/linked"]);
+  db.prepare("INSERT INTO bds_links (url_hash, post_link) VALUES (?, 'https://bds/p')").run(
+    urlHash("https://y/linked"),
+  );
+  await markRadar(db, async () => ["https://y/other"]);
+  assert.equal(row("https://y/linked").status, "bds");
+});
+
 test("пустой ответ Stack Radar тем не возвращает", async () => {
   const { db, row } = pool([["https://y/a", "new", null]]);
   await markRadar(db, async () => ["https://y/a"]);

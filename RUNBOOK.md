@@ -110,7 +110,8 @@ supan8n недоступен — план и статья идут без фра
 сайта (`stats.bds_offers.taken`), тема не достаётся никому. `expired` для этого не годится: он отдаёт тему спутнику.
 Включается один раз и последним, `bash /home/ubuntu/work/bds-satellites/ops/bds_offers_taken.sh` с wsa100, когда на
 auto08 уже стоят этот пакет на всех сайтах и в bds-offers, вид `flow.snapshot` из bds-overseer и Stack Radar. До
-этого в сводке `stats.bds_offers.taken_error`, остальное работает. Откат — в шапке скрипта.
+этого в сводке `stats.bds_offers.taken_error`, остальное работает. Откат — тот же скрипт с `rollback`,
+до возврата прежнего пакета на сайты.
 Кандидат `radar` со `skip_reason = stack_radar` снят из-за новости Stack Radar и вернётся, если её отклонят.
 Вернуть предложение спутнику руками: `update sat.bds_offers set status = 'rejected', decided_at = now() where id = …`.
 
