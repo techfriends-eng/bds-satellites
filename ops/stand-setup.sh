@@ -14,6 +14,11 @@ id "$SU" >/dev/null 2>&1 || { echo "нет пользователя сайта $
 
 if ! { command -v newuidmap && command -v slirp4netns && command -v dockerd-rootless-setuptool.sh; } >/dev/null; then
   apt-get update -qq
+  # Пакет есть только в репозитории Docker; у docker.io из Ubuntu скрипты rootless лежат иначе.
+  apt-cache show docker-ce-rootless-extras >/dev/null 2>&1 || {
+    echo "нет пакета docker-ce-rootless-extras: на хосте нужен репозиторий download.docker.com" >&2
+    exit 1
+  }
   apt-get install -y -qq uidmap slirp4netns docker-ce-rootless-extras
 fi
 

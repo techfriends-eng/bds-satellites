@@ -36,6 +36,11 @@ jobs:
           sudo mkdir -p /opt/bds-sat-ci/node_modules
           sudo cp -r . /opt/bds-sat-ci/node_modules/bds-satellites
           sudo chown -R bds-sat-ci: /opt/bds-sat-ci
+      - name: репозиторий Docker, как на хосте с docker-ce
+        run: |
+          sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+          echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" \
+            | sudo tee /etc/apt/sources.list.d/docker.list
       - name: установка стенда, дважды
         run: |
           sudo /opt/bds-sat-ci/node_modules/bds-satellites/ops/stand-setup.sh ci
