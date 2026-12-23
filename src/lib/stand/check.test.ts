@@ -196,7 +196,14 @@ function alive(pid: number): boolean {
   }
 }
 
-test("раннер: фоновый процесс статьи живёт до конца прогона и не переживает его", () => {
+/** SIGKILL доставляется не мгновенно: ждём завершения, но недолго. */
+async function gone(pid: number): Promise<boolean> {
+  assert.ok(pid > 0);
+  for (let i = 0; i < 100 && alive(pid); i++) await new Promise((r) => setTimeout(r, 20));
+  return !alive(pid);
+}
+
+test("раннер: фоновый процесс статьи живёт до конца прогона и не переживает его", async () => {
   const work = mkdtempSync(join(tmpdir(), "bg-"));
   const res = runStand(
     work,
@@ -208,14 +215,14 @@ test("раннер: фоновый процесс статьи живёт до �
     ["next.sh"],
   );
   assert.equal(res["next.sh"].out.trim(), "есть");
-  assert.equal(alive(Number(res["run.sh"].out.trim())), false);
+  assert.ok(await gone(Number(res["run.sh"].out.trim())));
   assert.equal("group" in res["run.sh"], false);
 });
 
-test("раннер: таймаут снимает и то, что запустил скрипт", () => {
+test("раннер: таймаут снимает и то, что запустил скрипт", async () => {
   const r = shellExec("bash -c 'sleep 60 & echo $!; wait'", tmpdir(), process.env, 500);
   assert.equal(r.rc, 124);
-  assert.equal(alive(Number(r.out.split("\n")[0])), false);
+  assert.ok(await gone(Number(r.out.split("\n")[0])));
 });
 
 test("раннер: compose под любым именем останавливается", () => {

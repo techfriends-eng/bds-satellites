@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { WpError, type WpClient, type WpCredentials } from "@techfriends-eng/toolkit/wp";
 import type { SiteConfig } from "../config/site.ts";
 import type { GatesReport } from "../gates/run.ts";
@@ -220,6 +220,39 @@ export async function publishDraft(
   }
 }
 
+/**
+ * Отпечатки постов, записанных до их появления: пока черновик на диске тот же, что ушёл в WP. Позже, после
+ * `sat rework`, сверять было бы не с чем, и переделка выглядела бы правкой автора. Пост, который с диском
+ * не сходится, остаётся без отпечатка: его правил человек. Сбой WP по одному посту не мешает остальным.
+ */
+export async function rememberOld(
+  db: Db,
+  cfg: SiteConfig,
+  snapshot: PublishDeps["snapshot"],
+): Promise<void> {
+  const rows = db
+    .prepare(
+      `SELECT id, dir, wp_post_id, wp_status FROM drafts WHERE wp_seen IS NULL AND wp_post_id IS NOT NULL
+         AND wp_status IS NOT NULL AND wp_status NOT IN ('publish', 'trash', 'deleted')`,
+    )
+    .all() as { id: number; dir: string; wp_post_id: number; wp_status: string }[];
+  for (const r of rows) {
+    const slug = basename(r.dir);
+    const paths = draftPaths(r.dir, slug);
+    if (!existsSync(paths.html) || !existsSync(paths.meta)) continue;
+    try {
+      const meta = readFileSync(paths.meta, "utf8");
+      const html = normalizeArticle(readFileSync(paths.html, "utf8"), leadTermsOf(meta));
+      const post = await snapshot(r.wp_post_id);
+      const mine = { title: titleOf(meta, slug), html: courseLinks(html, cfg, slug).html };
+      if (authorEdit(post, null, r.wp_status, mine)) continue;
+      db.prepare("UPDATE drafts SET wp_seen = ? WHERE id = ?").run(fingerprint(post), r.id);
+    } catch (err) {
+      console.error(`отпечаток поста WP ${r.wp_post_id}: ${(err as Error).message.split("\n")[0]}`);
+    }
+  }
+}
+
 /** Пометка нового поста: по ней свой черновик узнаётся, если ответ WP на создание потерялся. */
 export function postMark(candidateId: number): string {
   return `<!-- sat:${candidateId} -->`;
@@ -276,10 +309,13 @@ async function publishOnce(deps: PublishDeps, draft: DraftRef, slug: string): Pr
   const postId = draft.wp_post_id ?? lost?.id ?? null;
   // Сверка до загрузки картинок: пост с правками автора не получает ничего.
   let before: string | null = null;
+  let now: string | null = null;
   if (postId) {
     const post = await deps.snapshot(postId);
-    // Первая запись в пост из sat adopt заменяет старый текст, для этого его и привязали.
-    const firstAdopted = !draft.wp_seen && adoptedPost(db, draft.candidate_id) === postId;
+    // Первая запись в пост из sat adopt заменяет старый текст, для этого его и привязали. Статус поста
+    // пишет сама публикация: он есть — запись уже была.
+    const firstAdopted =
+      !draft.wp_seen && !draft.wp_status && adoptedPost(db, draft.candidate_id) === postId;
     const edited =
       deps.overwrite || firstAdopted
         ? null
@@ -289,6 +325,7 @@ async function publishOnce(deps: PublishDeps, draft: DraftRef, slug: string): Pr
           });
     if (edited) return { edited: `${edited}, конвейер его не обновляет` };
     before = fingerprint(post);
+    now = post.status;
   }
 
   const { preview, schemes } = parseVisuals(meta);
@@ -313,6 +350,9 @@ async function publishOnce(deps: PublishDeps, draft: DraftRef, slug: string): Pr
     if (preview && img.file === preview.file) featured = uploaded[img.file].id;
   }
   const content = gateNote(report) + courseLinks(html, cfg, slug).html;
+  const unfinished = content.includes('src="TODO_IMAGE/');
+  if (unfinished && (now === "future" || now === "publish"))
+    return { held: "схема не нарисована, а пост уже в расписании или вышел: не обновляем" };
   const seo = seoOf(meta);
   // Без mu-плагина WordPress молча выбрасывает поля Yoast: проверяем схему REST до записи (ToDo 99).
   let seoMeta: Record<string, string> | undefined;
@@ -366,7 +406,7 @@ async function publishOnce(deps: PublishDeps, draft: DraftRef, slug: string): Pr
   save(entry);
   see(fingerprint(await deps.snapshot(entry.id)));
   // Схема не нарисовалась — запись ждёт её черновиком: по расписанию она вышла бы с битой картинкой.
-  if (content.includes('src="TODO_IMAGE/')) return entry;
+  if (unfinished) return entry;
   const saved = await schedule(deps, entry, report);
   save(saved);
   return saved;

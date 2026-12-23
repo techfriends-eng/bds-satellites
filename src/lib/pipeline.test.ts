@@ -7,7 +7,7 @@ import {
   syncLive,
   sweepExhausted,
   trashRejected,
-  forgetDeletedPost,
+  returnPost,
   dropExhausted,
   draftRoom,
   exitCode,
@@ -391,7 +391,7 @@ test("offerSteps: режим offers — только сбор и отбор, к�
   for (const c of ["draft", "publish", "rework", "visuals"]) assert.equal(offerSteps(c), null);
 });
 
-test("rework --force: удалённый пост отвязан, пост в корзине остаётся", () => {
+test("rework --force: пост удалён или в корзине — отвязан, возвращён автором — остаётся", async () => {
   const db = openState(":memory:");
   const ins = db.prepare(
     `INSERT INTO candidates (url_hash, url, source_id, kind, title, summary, published, fetched_at, status)
@@ -404,10 +404,26 @@ test("rework --force: удалённый пост отвязан, пост в к
   const c2 = Number(ins.run("h2", "u2").lastInsertRowid);
   const d1 = Number(dr.run(c1, 9225, "deleted").lastInsertRowid);
   const d2 = Number(dr.run(c2, 9226, "trash").lastInsertRowid);
-  assert.equal(forgetDeletedPost(db, d1), true);
-  assert.equal(forgetDeletedPost(db, d2), true, "пост в корзине сам не выйдет");
-  const row = (id: number) =>
-    db.prepare("SELECT wp_post_id, wp_url, wp_status FROM drafts WHERE id = ?").get(id) as object;
-  assert.deepEqual({ ...row(d1) }, { wp_post_id: null, wp_url: null, wp_status: null });
-  assert.deepEqual({ ...row(d2) }, { wp_post_id: null, wp_url: null, wp_status: null });
+  const at = (status: string) => async () => ({ status, link: "new" });
+  const draft = (id: number) =>
+    db.prepare("SELECT * FROM drafts WHERE id = ?").get(id) as Parameters<typeof returnPost>[1];
+  const row = (id: number) => ({
+    ...(db
+      .prepare("SELECT wp_post_id, wp_url, wp_status FROM drafts WHERE id = ?")
+      .get(id) as object),
+  });
+  const none = { wp_post_id: null, wp_url: null, wp_status: null };
+  assert.equal(
+    await returnPost(db, draft(d1), async () => assert.fail("спрашивать нечего")),
+    "forgotten",
+  );
+  assert.deepEqual(row(d1), none);
+  assert.equal(await returnPost(db, draft(d2), at("draft")), "kept");
+  assert.deepEqual(row(d2), { wp_post_id: 9226, wp_url: "new", wp_status: "draft" });
+  const inTrash = db.prepare("UPDATE drafts SET wp_status = 'trash' WHERE id = ?");
+  inTrash.run(d2);
+  assert.equal(await returnPost(db, draft(d2), at("publish")), "live");
+  inTrash.run(d2);
+  assert.equal(await returnPost(db, draft(d2), at("trash")), "forgotten");
+  assert.deepEqual(row(d2), none);
 });

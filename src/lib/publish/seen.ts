@@ -26,16 +26,24 @@ export function fingerprint(p: PostSnapshot): string {
   );
 }
 
-/** Текст без того, что меняется само: адреса картинок (TODO_IMAGE до загрузки), пометка темы, пробелы. */
+const ENTITIES: Record<string, string> = { lt: "<", gt: ">", quot: '"', nbsp: " ", amp: "&" };
+
+/**
+ * Видимый текст и адреса ссылок. Для сверки прочитанного из WP с тем, что отправили: роли без
+ * `unfiltered_html` WordPress вырезает `<wbr>`, правит стили и сущности, картинки до загрузки стоят
+ * заглушкой, поэтому разметка в сравнении не участвует.
+ */
 export function textPrint(html: string): string {
-  return sha(
-    html
-      .replace(/<!-- sat:\d+ -->/g, "")
-      .replace(/(<img\b[^>]*?\bsrc=")[^"]*"/g, '$1"')
+  const plain = (s: string) =>
+    s
+      .replace(/&#(\d+);/g, (_m, n: string) => String.fromCodePoint(Number(n)))
+      .replace(/&(lt|gt|quot|nbsp);/g, (_m, n: string) => ENTITIES[n])
       .replace(/&amp;/g, "&")
       .replace(/\s+/g, " ")
-      .trim(),
-  );
+      .trim();
+  const body = html.replace(/<!--[\s\S]*?-->/g, "");
+  const links = [...body.matchAll(/\bhref="([^"]*)"/g)].map((m) => plain(m[1]));
+  return sha(JSON.stringify([plain(body.replace(/<\/?[a-zA-Z][^>]*>/g, "")), links]));
 }
 
 /**
@@ -65,6 +73,7 @@ export function authorEdit(
 ): string | null {
   if (wpStatus === "future" && ["draft", "pending", "private"].includes(post.status))
     return `пост снят с расписания вручную (${post.status})`;
+  if (post.status === "trash") return "пост отправлен в корзину вручную";
   const edited = "пост изменён в WP вручную";
   const same = seen
     ? isOurs(post, seen)

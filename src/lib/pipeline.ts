@@ -40,7 +40,14 @@ import {
   TIMER_COMMANDS,
   weekSpent,
 } from "./llm/client.ts";
-import { postGone, postSnapshot, publishDraft, trashPost, unschedulePost } from "./publish/wp.ts";
+import {
+  postGone,
+  postSnapshot,
+  publishDraft,
+  rememberOld,
+  trashPost,
+  unschedulePost,
+} from "./publish/wp.ts";
 import { relink, writeSeen } from "./publish/relink.ts";
 import { manualPath, mediumFeedUrl } from "./research/source.ts";
 import { pick, score } from "./select/rank.ts";
@@ -344,19 +351,39 @@ function deleteDenied(err: unknown): boolean {
 }
 
 /**
- * `sat rework <id> --force` возвращает тему: пост, удалённый в WP (`deleted`) или отправленный в
- * корзину вместе со снятой темой (`trash`), к ней больше не привязан, и публикация создаёт новый.
- * Без этого правка проходила гейты, а publish снова снимал тему на 404 (04.12 spark 562, пост 9225),
- * либо каждым тактом обновлял пост в корзине, и статья не выходила никогда. true — ссылка сброшена.
+ * `sat rework <id> --force` возвращает тему: пост, удалённый в WP (`deleted`) или лежащий в корзине
+ * (`trash`), к ней больше не привязан, и публикация создаёт новый. Без этого правка проходила гейты, а
+ * publish снова снимал тему на 404 (04.12 spark 562, пост 9225) либо каждым тактом обновлял пост в
+ * корзине, и статья не выходила. Корзину сверяем с сайтом: автор мог вернуть пост оттуда, тогда он
+ * остаётся у темы (`kept`), а вышедший (`live`) закрывает её.
  */
-export function forgetDeletedPost(db: Db, draftId: number): boolean {
-  return (
-    db
-      .prepare(
-        "UPDATE drafts SET wp_post_id = NULL, wp_url = NULL, wp_status = NULL, wp_seen = NULL WHERE id = ? AND wp_status IN ('deleted', 'trash')",
-      )
-      .run(draftId).changes > 0
-  );
+export async function returnPost(
+  db: Db,
+  draft: { id: number; candidate_id: number; wp_post_id: number | null; wp_status: string | null },
+  status: WpPostOps["status"],
+): Promise<"forgotten" | "kept" | "live"> {
+  const { id, wp_post_id: post } = draft;
+  if (!post || !["deleted", "trash"].includes(draft.wp_status ?? "")) return "kept";
+  if (draft.wp_status === "trash") {
+    const now = await status(post).catch((err: unknown) => {
+      if (postGone(err)) return null;
+      throw err;
+    });
+    if (now && now.status !== "trash") {
+      db.prepare("UPDATE drafts SET wp_status = ?, wp_url = ? WHERE id = ?").run(
+        now.status,
+        now.link,
+        id,
+      );
+      if (now.status !== "publish") return "kept";
+      db.prepare("UPDATE candidates SET status = 'published' WHERE id = ?").run(draft.candidate_id);
+      return "live";
+    }
+  }
+  db.prepare(
+    "UPDATE drafts SET wp_post_id = NULL, wp_url = NULL, wp_status = NULL, wp_seen = NULL WHERE id = ?",
+  ).run(id);
+  return "forgotten";
 }
 
 /**
@@ -720,9 +747,29 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
         continue;
       }
       try {
-        if (ctx.force && forgetDeletedPost(ctx.db, d.id)) {
-          const gone = (ctx.journal.stats.wp_forgotten ??= []) as unknown[];
-          gone.push({ id: d.candidate_id, post: d.wp_post_id });
+        if (ctx.force) {
+          const site = () => ({
+            baseUrl: readSecret("WP_URL"),
+            creds: { username: readSecret("WP_USER"), appPassword: readSecret("WP_APP_PASSWORD") },
+          });
+          const back = await returnPost(ctx.db, d, async (id) => {
+            const { baseUrl, creds } = site();
+            return createWp({ baseUrl }).getEntryStatus(id, creds);
+          });
+          // Пост вернули из корзины: отпечаток нужен до переделки, пока текст на диске прежний.
+          if (back === "kept" && d.wp_status === "trash")
+            await rememberOld(ctx.db, ctx.cfg, (id) => {
+              const { baseUrl, creds } = site();
+              return postSnapshot(baseUrl, creds, id);
+            });
+          if (back === "live") {
+            list.push({ id: d.candidate_id, refused: `пост ${d.wp_post_id} уже вышел` });
+            continue;
+          }
+          if (back === "forgotten") {
+            const gone = (ctx.journal.stats.wp_forgotten ??= []) as unknown[];
+            gone.push({ id: d.candidate_id, post: d.wp_post_id });
+          }
         }
         const cand = row.get(d.candidate_id) as Candidate;
         const src = await refreshSource(
@@ -977,9 +1024,11 @@ export async function main(argv: string[]): Promise<number> {
   const journal = createJournal(db, cfg, command);
   const accepted = acceptLive(db);
   if (optionalSecret("WP_URL")) {
-    const wp = createWp({ baseUrl: readSecret("WP_URL") });
+    const baseUrl = readSecret("WP_URL");
+    const wp = createWp({ baseUrl });
     const creds = { username: readSecret("WP_USER"), appPassword: readSecret("WP_APP_PASSWORD") };
     accepted.push(...(await syncLive(db, (id) => wp.getEntryStatus(id, creds))));
+    await rememberOld(db, cfg, (id) => postSnapshot(baseUrl, creds, id));
   }
   for (const id of accepted) journal.touch(id);
   if (accepted.length) journal.stats.accepted = accepted;

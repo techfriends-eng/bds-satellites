@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -7,12 +7,13 @@ import { WpError, type WpClient } from "@techfriends-eng/toolkit/wp";
 import { parseSiteConfig } from "../config/site.ts";
 import { articleRow, createJournal, UPSERT } from "../journal/journal.ts";
 import { openState } from "../store/db.ts";
-import { fingerprint, type PostSnapshot } from "./seen.ts";
+import { fingerprint, pendingMark, type PostSnapshot } from "./seen.ts";
 import { writeSeen } from "./relink.ts";
 import {
   gateNote,
   postGone,
   postSnapshot,
+  rememberOld,
   publishDraft,
   seoOf,
   trashPost,
@@ -540,10 +541,13 @@ test("чужой черновик с тем же slug не присваивае�
 /** Сайт в памяти с одним постом: запись меняет пост, `fail` теряет ответ WP после записи. */
 function site(post: PostSnapshot) {
   const writes: string[] = [];
-  const state = { fail: false };
+  const state = { fail: false, kses: false };
   const view = () => ({ id: 9300, link: "L", slug: "s1", status: post.status });
   const put = (i: { title?: string; contentHtml: string; featuredMedia?: number }) => {
-    post.content = i.contentHtml;
+    // KSES у роли без unfiltered_html: `<wbr>` вырезается, голый «>» становится сущностью.
+    post.content = state.kses
+      ? i.contentHtml.replace(/<wbr>/g, "").replace(/ > /g, " &gt; ")
+      : i.contentHtml;
     if (i.title) post.title = i.title;
     if (i.featuredMedia) post.featuredMedia = i.featuredMedia;
   };
@@ -552,10 +556,12 @@ function site(post: PostSnapshot) {
       writes.push("media");
       return { id: 101, sourceUrl: `https://k/${i.filename}` };
     },
-    findEntry: async () => null,
+    findEntry: async () => (writes.includes("create") ? view() : null),
+    rawContent: async () => post.content,
     createEntry: async (i: never) => {
       writes.push("create");
       put(i);
+      if (state.fail) throw new Error("таймаут ответа");
       return view();
     },
     updateEntry: async (_id: number, i: never) => {
@@ -660,10 +666,14 @@ test("пост без отпечатка (до этой версии): свой 
   forget();
   assert.ok("id" in (await s.go()));
   forget();
+  const mine = s.post.content;
   s.post.content += "<p>автор</p>";
   assert.ok("edited" in (await s.go()));
   s.db.prepare("INSERT INTO adopted (candidate_id, wp_post_id, at) VALUES (5, 9300, 'x')").run();
+  assert.ok("edited" in (await s.go()), "пост из adopt уже переписан: правки берегутся");
+  s.db.prepare("UPDATE drafts SET wp_status = NULL").run();
   assert.ok("id" in (await s.go()), "первая запись в пост из sat adopt");
+  assert.equal(s.post.content, mine);
   s.post.content += "<p>автор</p>";
   assert.ok("edited" in (await s.go()), "дальше правки берегутся и там");
 });
@@ -730,4 +740,71 @@ test("схемы нет — запись ждёт черновиком, с го�
   await s.go();
   assert.equal(s.post.status, "future");
   assert.ok(!s.post.content.includes("TODO_IMAGE"));
+});
+
+const LONG =
+  "<p>если a > b</p>\n<table>\n<tr><td>spark.sql.autoBroadcastJoinThreshold</td></tr>\n</table>\n";
+
+test("KSES не выглядит правкой автора: сбой снимка, потерянный ответ, пост без отпечатка", async () => {
+  const start = () => {
+    const s = editing("future");
+    writeFileSync(join(s.dir, "s1.html"), LONG);
+    s.state.kses = true;
+    return s;
+  };
+  // Ответ на создание потерялся: черновик найден и встаёт в расписание.
+  const lost = start();
+  lost.state.fail = true;
+  await assert.rejects(lost.go(), /таймаут/);
+  lost.state.fail = false;
+  await lost.go();
+  assert.equal(lost.post.status, "future");
+  assert.equal(lost.writes.filter((w) => w === "create").length, 1);
+  // Снимок после записи не снялся: в базе осталась отметка «запись начата».
+  const mark = (s: typeof lost, v: string | null) =>
+    s.db.prepare("UPDATE drafts SET wp_seen = ?").run(v);
+  mark(lost, pendingMark(null, readFileSync(join(lost.dir, "s1.html"), "utf8")));
+  assert.ok("id" in (await lost.go()));
+  // Пост записан до появления отпечатка.
+  mark(lost, null);
+  assert.ok("id" in (await lost.go()));
+  // Настоящая правка видна и здесь, в том числе только адреса ссылки.
+  mark(lost, null);
+  lost.post.content = lost.post.content.replace("если", "когда");
+  assert.ok("edited" in (await lost.go()));
+});
+
+test("пост без отпечатка: снимок до переделки, правка автора остаётся правкой", async () => {
+  const s = editing("draft");
+  await s.go();
+  s.db.prepare("UPDATE drafts SET wp_seen = NULL").run();
+  await rememberOld(s.db, cfg, s.snapshot);
+  writeFileSync(join(s.dir, "s1.html"), "<p>Переделанный текст</p>\n");
+  assert.ok("id" in (await s.go()), "переделка доходит до WP");
+  assert.match(s.post.content, /Переделанный/);
+  s.db.prepare("UPDATE drafts SET wp_seen = NULL").run();
+  s.post.content += '<p><a href="https://a/">автор</a></p>';
+  await rememberOld(s.db, cfg, s.snapshot);
+  assert.ok("edited" in (await s.go()));
+});
+
+test("пост в расписании не получает заглушку вместо схемы", async () => {
+  const s = editing("future");
+  await s.go();
+  const good = s.post.content;
+  rmSync(join(s.dir, "s1_scheme1.jpg"));
+  writeFileSync(join(s.dir, ".work", "media.json"), "{}");
+  const res = await s.go();
+  assert.ok("held" in res && res.held.includes("схема не нарисована"));
+  assert.equal(s.post.content, good);
+});
+
+test("пост, отправленный автором в корзину, такт не обновляет", async () => {
+  const s = editing("future");
+  await s.go();
+  s.post.status = "trash";
+  s.writes.length = 0;
+  const res = await s.go();
+  assert.ok("edited" in res && res.edited.includes("в корзину"));
+  assert.deepEqual(s.writes, []);
 });
