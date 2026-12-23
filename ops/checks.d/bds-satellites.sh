@@ -7,11 +7,12 @@
 # этот сторож снаружи.
 
 # Предел времени на запрос — свой и у базы: зависшая sat иначе держит весь check.sh, а с ним тревоги всех проектов.
+# Ошибка psql остаётся в stderr: в логе check.sh видно, таймаут это, доступ или нет таблицы.
 # PG_DOWN ставит check.sh (toolkit с 0.30.0), когда кластер уже не ответил: ждать его второй раз незачем.
 psql_sat() { # [ключи psql...] <запрос>
   [ -z "${PG_DOWN:-}" ] || return 1
   timeout -k 5 "${MONITORING_DB_TIMEOUT:-20}" sudo -u postgres psql -qtAX -v ON_ERROR_STOP=1 -d sat \
-    "${@:1:$#-1}" -c "set statement_timeout = '15s'; ${!#}" 2>/dev/null
+    "${@:1:$#-1}" -c "set statement_timeout = '15s'; ${!#}"
 }
 
 # Где смотреть лог такта. Сайты kafka, spark, python — юниты systemd на auto08 (ADR 0007/0008, не progon);
