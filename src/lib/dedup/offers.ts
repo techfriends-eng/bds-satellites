@@ -9,7 +9,8 @@ import type { Db } from "../store/db.ts";
  * `bds_offer`. Карточку с кнопками шлёт Stack Radar (трек «Лонгрид BDS») и пишет решение туда же.
  * Каждый отбор сверяет решения: approved — `radar` (материал у BDS), rejected/expired — `new`
  * (обычный отбор спутника), pending — ждёт. Ключ — url_hash: два спутника с одним материалом дают одно
- * предложение и читают одно решение. В режиме offers (конфиг `bds`, ADR 0005 п. 5) спутника нет:
+ * предложение и читают одно решение. `taken` — BDS сослался на материал сам, раньше решения по карточке: предложение
+ * закрыто, темы нет ни у кого. Это не `expired`: тот отдаёт тему спутнику. В режиме offers (конфиг `bds`, ADR 0005 п. 5) спутника нет:
  * rejected/expired — `skip` с `skip_reason = bds_declined`.
  */
 
@@ -28,6 +29,13 @@ export const OFFER_INSERT_SQL = `INSERT INTO sat.bds_offers
   (site, candidate_id, url, url_hash, title, summary, source_id, source_kind, score_relevance, score_depth, reason)
   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
   ON CONFLICT (url_hash) DO NOTHING`;
+
+/** Предложения, которых ещё ждёт карточка или решение, любого сайта. */
+export const OFFER_PENDING_SQL = `SELECT url_hash FROM sat.bds_offers WHERE status = 'pending'`;
+
+/** Условие на статус — в самом update: решение, принятое кнопкой секундой раньше, не перезаписывается. */
+export const OFFER_TAKEN_SQL = `UPDATE sat.bds_offers SET status = 'taken', decided_at = now()
+  WHERE status = 'pending' AND url_hash = ANY($1) RETURNING url_hash`;
 
 type Row = {
   id: number;
@@ -49,7 +57,30 @@ export type OfferStats = {
   pending: number;
   bds: number;
   returned: number;
+  /** Закрыто предложений, чей материал BDS уже разобрал сам (любого сайта). */
+  taken?: number;
+  /** Таблица ещё без статуса `taken`: предложения остались открытыми, остальная сверка прошла. */
+  taken_error?: string;
 };
+
+/**
+ * Закрыть предложения, на материал которых bigdataschool.ru уже ссылается: карточка по ним лишняя. Индекс ссылок BDS у
+ * каждого сайта полный, поэтому закрываются и чужие предложения: спутник делает отбор раз в неделю, bds — каждым тактом.
+ */
+async function closeTaken(db: Db, query: Query, stats: OfferStats): Promise<void> {
+  const { rows } = (await query(OFFER_PENDING_SQL, [])) as { rows: { url_hash: string }[] };
+  const linked = db.prepare("SELECT 1 FROM bds_links WHERE url_hash = ? LIMIT 1");
+  const taken = rows.map((r) => r.url_hash).filter((h) => linked.get(h));
+  if (!taken.length) return;
+  try {
+    const res = (await query(OFFER_TAKEN_SQL, [taken])) as { rows: unknown[] };
+    stats.taken = res.rows.length;
+  } catch (err) {
+    // 23514 — CHECK таблицы без `taken`: ops/bds_offers_taken.sh ставится последним, после пакета на всех сайтах.
+    if ((err as { code?: string }).code !== "23514") throw err;
+    stats.taken_error = "статуса taken нет в таблице, нужен ops/bds_offers_taken.sh";
+  }
+}
 
 export async function syncBdsOffers(
   db: Db,
@@ -60,6 +91,8 @@ export async function syncBdsOffers(
   bdsPerRun = cfg.select.bdsPerRun,
 ): Promise<OfferStats> {
   const { bdsMinRelevance, bdsMinDepth } = cfg.select;
+  const stats: OfferStats = { offered: 0, queued: 0, pending: 0, bds: 0, returned: 0 };
+  await closeTaken(db, query, stats);
   const rows = db
     .prepare(
       `SELECT id, url_hash, url, source_id, kind, title, summary, score_relevance, score_depth, score_reason, status
@@ -69,7 +102,6 @@ export async function syncBdsOffers(
         ORDER BY score_relevance + score_depth DESC, published DESC`,
     )
     .all(bdsMinRelevance, bdsMinDepth) as Row[];
-  const stats: OfferStats = { offered: 0, queued: 0, pending: 0, bds: 0, returned: 0 };
   if (rows.length === 0) return stats;
 
   const res = (await query(OFFER_SELECT_SQL, [rows.map((r) => r.url_hash)])) as {
@@ -114,7 +146,7 @@ export async function syncBdsOffers(
       stats.offered++;
       continue;
     }
-    if (offer.status === "approved") {
+    if (offer.status === "approved" || offer.status === "taken") {
       setStatus.run("radar", r.id);
       stats.bds++;
     } else if (

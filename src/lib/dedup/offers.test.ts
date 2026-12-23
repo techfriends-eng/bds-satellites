@@ -3,7 +3,15 @@ import { test } from "node:test";
 import { parseSiteConfig } from "../config/site.ts";
 import { openState } from "../store/db.ts";
 import { urlHash } from "./keys.ts";
-import { BDS_DECLINED, OFFER_INSERT_SQL, OFFER_SELECT_SQL, syncBdsOffers } from "./offers.ts";
+import { markBds } from "./bds.ts";
+import {
+  BDS_DECLINED,
+  OFFER_INSERT_SQL,
+  OFFER_PENDING_SQL,
+  OFFER_SELECT_SQL,
+  OFFER_TAKEN_SQL,
+  syncBdsOffers,
+} from "./offers.ts";
 
 const cfg = parseSiteConfig(`
 site: {id: kafka, domain: kafka-school.ru}\nbrand: {primary: '#2F6F73', accent: '#A9CBD4', background: '#F4F8F9', text: '#232C3D'}
@@ -47,7 +55,14 @@ function fakeSat(
       inserted.push(params);
       return { rows: [] };
     }
+    const pending = () => Object.keys(rows).filter((h) => rows[h].status === "pending");
+    if (sql === OFFER_PENDING_SQL) return { rows: pending().map((h) => ({ url_hash: h })) };
     const hashes = params[0] as string[];
+    if (sql === OFFER_TAKEN_SQL) {
+      const hit = pending().filter((h) => hashes.includes(h));
+      for (const h of hit) rows[h].status = "taken";
+      return { rows: hit };
+    }
     return { rows: hashes.filter((h) => rows[h]).map((h) => ({ url_hash: h, ...rows[h] })) };
   };
   return { query, inserted };
@@ -180,4 +195,72 @@ test("режим offers: отказ и срок снимают тему (skip bd
   // Следующая сверка снятое не трогает и заново не предлагает.
   const again = await syncBdsOffers(db, offers, sat.query, new Date("2026-11-24"));
   assert.deepEqual(again, { offered: 0, queued: 0, pending: 0, bds: 0, returned: 0 });
+});
+
+/** bigdataschool.ru сослался на материал: запись в индексе ссылок сайта. */
+const linkBds = (db: ReturnType<typeof openState>, url: string) =>
+  db
+    .prepare("INSERT INTO bds_links (url_hash, post_link) VALUES (?, 'https://b/p')")
+    .run(urlHash(url));
+
+test("BDS разобрал материал сам: предложение занято, второй сайт с тем же адресом тему не берёт", async () => {
+  const url = "https://y/a";
+  const rows = {
+    [urlHash(url)]: { status: "pending", offered_at: "2026-11-20" },
+    [urlHash("https://y/free")]: { status: "pending", offered_at: "2026-11-20" },
+  };
+  const sat = fakeSat(rows);
+  const first = seed([[url, 10, 9, "bds_offer"]]);
+  linkBds(first, url);
+  markBds(first);
+  const stats = await syncBdsOffers(first, cfg, sat.query, new Date("2026-11-23"));
+  assert.equal(stats.taken, 1);
+  assert.equal(rows[urlHash(url)].status, "taken");
+  assert.equal(rows[urlHash("https://y/free")].status, "pending");
+  assert.equal(status(first, url), "bds");
+
+  // Второй сайт ссылку BDS ещё не видел: для него «занято» — не отказ, тема не возвращается в `new`.
+  for (const was of ["bds_offer", "new"]) {
+    const second = seed([[url, 10, 9, was]]);
+    const other = await syncBdsOffers(second, cfg, sat.query, new Date("2026-11-23"));
+    assert.deepEqual([other.bds, other.returned, other.offered], [1, 0, 0]);
+    assert.equal(status(second, url), "radar");
+  }
+});
+
+test("чужое предложение закрывает любой сайт, у которого в индексе есть ссылка BDS", async () => {
+  const rows = { [urlHash("https://y/a")]: { status: "pending", offered_at: "2026-11-20" } };
+  const db = seed([]);
+  linkBds(db, "https://y/a");
+  assert.equal((await syncBdsOffers(db, cfg, fakeSat(rows).query)).taken, 1);
+  assert.equal(rows[urlHash("https://y/a")].status, "taken");
+});
+
+test("решение по кнопке не перезаписывается: approved остаётся approved", async () => {
+  const rows = { [urlHash("https://y/a")]: { status: "approved", offered_at: "2026-11-20" } };
+  const db = seed([]);
+  linkBds(db, "https://y/a");
+  assert.equal((await syncBdsOffers(db, cfg, fakeSat(rows).query)).taken, undefined);
+  assert.equal(rows[urlHash("https://y/a")].status, "approved");
+  assert.match(OFFER_TAKEN_SQL, /WHERE status = 'pending'/);
+});
+
+test("таблица без статуса taken: пометка в сводке, остальная сверка идёт; другой сбой базы не прячется", async () => {
+  const db = seed([
+    ["https://y/no", 10, 9, "bds_offer"],
+    ["https://y/a", 10, 9, "bds"],
+  ]);
+  linkBds(db, "https://y/a");
+  const sat = fakeSat({
+    [urlHash("https://y/a")]: { status: "pending", offered_at: "2026-11-20" },
+    [urlHash("https://y/no")]: { status: "rejected", offered_at: "2026-11-20" },
+  });
+  const failing = (code: string) => (sql: string, params: unknown[]) =>
+    sql === OFFER_TAKEN_SQL
+      ? Promise.reject(Object.assign(new Error("отказ"), { code }))
+      : sat.query(sql, params);
+  await assert.rejects(syncBdsOffers(db, cfg, failing("42501")), /отказ/);
+  const stats = await syncBdsOffers(db, cfg, failing("23514"));
+  assert.match(stats.taken_error ?? "", /bds_offers_taken/);
+  assert.equal(stats.returned, 1);
 });
