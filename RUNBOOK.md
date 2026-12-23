@@ -223,23 +223,32 @@ SAT_SITE_DIR=../bds-sat-kafka SAT_STATE_DIR=/tmp/sat scripts/sat.mjs collect   #
 
 ### Стенд от отдельного пользователя (ADR 0009, по умолчанию выключен)
 
-Код статьи запускает `bds-sat-stand` в своём Docker без прав root. Ставит автор на auto08, по одному сайту, после
+Код статьи запускает `bds-sat-<site>-stand` в своём Docker без прав root. Docker живёт только внутри вызова: systemd
+поднимает юнит на подключение и снимает его вместе с контейнерами. Между вызовами остаются образы. Ставит автор на auto08, по одному сайту, после
 деплоя сайта с пакетом, где есть `ops/stand-setup.sh`:
 
 ```sh
 sudo /opt/bds-sat-<site>/node_modules/bds-satellites/ops/stand-setup.sh <site>
-sudo /opt/bds-sat-<site>/node_modules/bds-satellites/ops/stand-check.sh <site>    # все пробы «закрыто», код 0
-free -m; df -h /var/lib                                                           # второй Docker: память и место
+sudo /opt/bds-sat-<site>/node_modules/bds-satellites/ops/stand-check.sh <site>    # все пробы «закрыто», после вызова пусто, код 0
+free -m; df -h /var/lib                                                           # до 6 ГБ памяти на прогон, до 20 ГБ образов на сайт
 ```
 
 Затем `SAT_STAND_SOCKET=/run/bds-sat-<site>-stand.sock` в `/etc/bds-sat-<site>.env` и один такт со стендом. Следующий
 сайт — после недели без ошибок шага `stand`. `stand-check.sh` повторять после обновления Docker или systemd.
 
-Откат: убрать `SAT_STAND_SOCKET`, следующий такт пойдёт по ADR 0008. Убрать совсем, когда ни один сайт стендом не
-пользуется: `systemctl disable --now bds-sat-<site>-stand.socket`, `loginctl disable-linger bds-sat-stand`.
+Откат: убрать `SAT_STAND_SOCKET`, следующий такт пойдёт по ADR 0008. Затем остановить стенд и убедиться, что от него
+ничего не осталось:
 
-Журнал: `journalctl -u 'bds-sat-<site>-stand@*'`. Образы стенда чистить от его пользователя: общий `docker image prune` их
-не видит.
+```sh
+sudo systemctl disable --now bds-sat-<site>-stand.socket
+sudo systemctl stop 'bds-sat-<site>-stand@*.service'
+ps -u bds-sat-<site>-stand                                                        # пусто
+sudo rm -rf /var/lib/bds-sat-<site>-stand                                         # образы, если стенд больше не нужен
+```
+
+Журнал: `journalctl -u 'bds-sat-<site>-stand@*'`. Образы больше 20 ГБ стенд стирает сам перед следующим вызовом. Общий
+`docker image prune` их не видит. Стенды разных сайтов идут по одному: второй ждёт до 5 минут, потом шаг падает со
+словами «стенд занят другим сайтом», тема ждёт следующего такта.
 
 ## 11. Аварии
 
@@ -258,6 +267,7 @@ free -m; df -h /var/lib                                                         
 | превью: `delegate failed 'ufraw-batch'` | сырой файл с расширением `.raw` (до v0.1.11) | пакет ≥ v0.1.11; превью догенерирует следующий прогон или `sat visuals <id>` |
 | журнал: `stand <id>: код не прошёл стенд, починки кончились` | после последней правки текста стенд не прошёл, починок было три прогона по `stand.maxFixes`; платных вызовов у темы больше нет, стенд каждый второй такт пробуется снова | сбой окружения чинится сам после ремонта стенда; иначе `sat rework <id>`, при выбранном потолке правок с `--force` |
 | `хост стенда: код 1: connect ENOENT` или `ECONNREFUSED` на `/run/bds-sat-<site>-stand.sock` | сокет стенда не поднят (ADR 0009) | `sudo systemctl start bds-sat-<site>-stand.socket`, затем `stand-check.sh <site>`. Срочно нужен такт: откат из §10 |
+| `хост стенда: стенд занят другим сайтом` | прогон другого сайта дольше 5 минут (ADR 0009) | ничего: следующий такт повторит. Каждый такт подряд: развести расписание сайтов |
 | `run.json` или проверка `code_ran`: «нет блока run.sh», «плохие имена файлов: …» | в черновике нет блока `run.sh` или имя файла негодное (kafka 596, spark 462/520/627, python 1848, ночь 12.12) | ничего: тема сама идёт в правку, которая добавляет `run.sh`; не вышло за `gates.maxRevisionsTotal` правок, снимается (`stats.dropped`). До этой версии стояла молча |
 | `stats.author_edited` в журнале | пост в WP правил человек (или снял с расписания, отправил в корзину), конвейер его больше не обновляет | ничего, если правки нужны; правок не было или вернуть версию конвейера (правки пропадут, останутся в ревизиях WP) — `sat publish <id> --force`. Пост в корзине: `sat rework <id> --force` создаст новый |
 | `run.json` warning «из run.sh убран запуск X» | `run.sh` звал файл, у которого есть своё место вывода; раньше файл шёл дважды и данные удваивались (kafka 659: 26 → 52) | ничего: с v0.1.64 раннер убирает такую строку, файл идёт один раз после `run.sh`; правило — `style/sat-delta.md`, «Код и стенд» |

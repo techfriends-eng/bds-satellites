@@ -1,13 +1,56 @@
 #!/usr/bin/env bash
 # Стенд от отдельного пользователя (ADR 0009). Запускает systemd на подключение к /run/bds-sat-<site>-stand.sock
 # (ops/stand/, ставит ops/stand-setup.sh): запрос — JSON в stdin, ответ — JSON в stdout, протокол src/lib/remote/remote.ts.
+# Поднимает свой rootless Docker на время вызова. Между вызовами остаются только образы.
 set -euo pipefail
 PKG="$(cd "$(dirname "$0")/.." && pwd)"
+DISK_MAX_MB=20480
+# Запрос дочитывается, иначе клиент вместо причины видит обрыв соединения.
+refuse() { cat >/dev/null; printf '{"ok":false,"error":"%s"}' "$1"; exit 0; }
 
 # Чужой пользователь или лишняя группа (docker, группа сайта) вернули бы коду статьи секреты: лучше не запускать ничего.
-if [ "$(id -un) $(id -nG)" != "bds-sat-stand bds-sat-stand" ]; then
-  printf '{"ok":false,"error":"стенд идёт от %s с группами «%s», нужен bds-sat-stand без лишних групп"}' "$(id -un)" "$(id -nG)"
-  exit 0
-fi
+me=$(id -un)
+[[ $me =~ ^bds-sat-[a-z0-9]+-stand$ && $(id -nG) = "$me" ]] ||
+  refuse "стенд идёт от $me с группами «$(id -nG)», нужен bds-sat-<site>-stand без лишних групп"
+
+data="$STATE_DIRECTORY/docker"
+mkdir -p "$data" /tmp/home /tmp/runs
+export HOME=/tmp/home XDG_RUNTIME_DIR="$RUNTIME_DIRECTORY" DOCKER_HOST="unix://$RUNTIME_DIRECTORY/docker.sock" \
+  SAT_STAND_BASE=/tmp/runs
+exec 9>"$STATE_DIRECTORY/lock"
+flock -w 60 9 || refuse "прошлый вызов стенда ещё убирается"
+
+# Стенды сайтов идут по одному: 6 ГБ на срезе рассчитаны на один. Порядок по номеру cgroup, он растёт с каждым юнитом.
+own=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)
+own=${own%/init.scope}
+older() { find /sys/fs/cgroup/user.slice -mindepth 2 -maxdepth 2 -name 'bds-sat-*-stand@*.service' -printf '%i\n' 2>/dev/null |
+  awk -v own="$(stat -c %i "$own")" '$1 < own { n = 1 } END { exit !n }'; }
+for _ in $(seq 60); do older || break; sleep 5; done
+older && refuse "стенд занят другим сайтом"
+
+# Контейнеры, сети и тома прошлого вызова, убитого по времени: с --restart они поднялись бы вместе с Docker.
+# Файлы контейнеров принадлежат диапазону subuid, поэтому уборка идёт из того же пространства пользователей.
+# shellcheck disable=SC2016 # раскрывает внутренний bash
+rootlesskit bash -c 'rm -rf "$1"/{containers,network,volumes}
+  [ "$(du -sm "$1" | cut -f1)" -lt "$2" ] || rm -rf "$1"/*' _ "$data" "$DISK_MAX_MB" </dev/null >&2 9>&-
+
+# Лимиты cpu и памяти из compose rootless Docker умеет только через systemd: свой экземпляр, в cgroup этого же вызова.
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+/usr/lib/systemd/systemd --user </dev/null >&2 9>&- &
+for _ in $(seq 20); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.5; done
+[ -S "$XDG_RUNTIME_DIR/bus" ] || refuse "systemd стенда не поднялся, причина в журнале юнита"
+dockerd-rootless.sh --data-root "$data" --exec-opt native.cgroupdriver=systemd \
+  </dev/null >&2 9>&- &
+dockerd=$!
+for _ in $(seq 60); do
+  docker version >/dev/null 2>&1 && break
+  kill -0 "$dockerd" 2>/dev/null || break
+  sleep 1
+done
+docker version >/dev/null 2>&1 || refuse "Docker стенда не поднялся, причина в журнале юнита"
+
 # cat с обеих сторон: сокет для node неблокирующий, длинный ответ обрывался бы на выходе процесса.
-cat | node --no-warnings=ExperimentalWarning "$PKG/dist/cli.js" remote | cat
+cat | setpriv --no-new-privs node --no-warnings=ExperimentalWarning "$PKG/dist/cli.js" remote 9>&- | cat
+
+# Всё живое снимет systemd вместе с юнитом; здесь освобождается место на диске.
+timeout 60 bash -c 'docker ps -aq | xargs -r docker rm -fv; docker volume prune -af; docker network prune -f' >&2 </dev/null 9>&- || true

@@ -24,6 +24,7 @@ export type Exec = (
 
 const TIMEOUT_MS: Record<string, number> = { "run.sh": 25 * 60_000 };
 const DEFAULT_TIMEOUT_MS = 5 * 60_000;
+const DOWN_TIMEOUT_MS = 2 * 60_000;
 // ESC-последовательности цвета из вывода docker и pip; ESC собирается кодом, а не литералом в регулярке.
 const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[A-Za-z]`, "g");
 const SAFE_NAME = /^(?!.*\.\.)[\w.-]+(\/[\w.-]+)*$/;
@@ -132,6 +133,10 @@ export function standEnv(project: string, from: NodeJS.ProcessEnv = process.env)
 /** Имена, которые `docker compose` находит сам: стенд с любым из них надо остановить. */
 const COMPOSE_FILES = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"];
 
+/**
+ * budgetMs — предел на весь прогон вместе с остановкой compose. Без него run.sh и десяток зависших примеров длятся больше
+ * часа, и вызов снаружи обрывают раньше, чем стенд остановлен.
+ */
 export function runStand(
   work: string,
   project: string,
@@ -139,7 +144,9 @@ export function runStand(
   outputs: string[],
   exec: Exec = shellExec,
   pyRun = "",
+  budgetMs = Infinity,
 ): RunResults {
+  const deadline = Date.now() + budgetMs - DOWN_TIMEOUT_MS;
   clearWork(work, exec);
   mkdirSync(work, { recursive: true });
   for (const [name, body] of files) {
@@ -151,11 +158,16 @@ export function runStand(
   const groups: (number | undefined)[] = [];
   try {
     for (const name of ["run.sh", ...outputs.filter((n) => n !== "run.sh")]) {
+      const left = deadline - Date.now();
+      if (left <= 0) {
+        results[name] = { rc: 124, out: "[время прогона вышло, файл не запускался]", seconds: 0 };
+        continue;
+      }
       const { group, ...result } = exec(
         commandFor(name, work, pyRun),
         work,
         env,
-        TIMEOUT_MS[name] ?? DEFAULT_TIMEOUT_MS,
+        Math.min(TIMEOUT_MS[name] ?? DEFAULT_TIMEOUT_MS, left),
       );
       groups.push(group);
       results[name] = result;
@@ -167,7 +179,7 @@ export function runStand(
         "docker compose down -v --remove-orphans",
         work,
         env,
-        120_000,
+        DOWN_TIMEOUT_MS,
       );
       results._down = down;
     }

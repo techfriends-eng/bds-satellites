@@ -57,9 +57,9 @@ const PROJECT = /^sat-[a-z0-9]+-\d+$/;
 const IMAGE_FILE = /^[\w.-]+\.jpg$/;
 const RAW_FILE = /^\.work\/[\w.-]+\.(png|jpe?g|webp)$/;
 
-export function localStand(base: string, exec: Exec = shellExec): StandRunner {
+export function localStand(base: string, exec: Exec = shellExec, budgetMs = Infinity): StandRunner {
   return (project, files, outputs, pyRun) =>
-    runStand(join(base, project), project, files, outputs, exec, pyRun);
+    runStand(join(base, project), project, files, outputs, exec, pyRun, budgetMs);
 }
 
 export function localVisuals(image: string, uid: string): Visuals {
@@ -74,8 +74,13 @@ export function localVisuals(image: string, uid: string): Visuals {
 /** Вызов на хосте стенда. Транспорт подменяется в тестах. */
 export type Transport = (input: string) => { rc: number; out: string; err: string };
 
-/** Стенд до 25 минут плюс починки: потолок одного вызова — час. */
-const CALL_TIMEOUT_MS = 60 * 60_000;
+/** Потолок одного вызова у клиента. */
+export const CALL_TIMEOUT_MS = 60 * 60_000;
+/**
+ * Предел прогона на стороне стенда. Меньше RuntimeMaxSec юнита (ops/stand/site-stand@.service), а тот меньше
+ * CALL_TIMEOUT_MS: сначала стенд останавливает своё сам, потом systemd, и только потом сдаётся клиент.
+ */
+export const STAND_BUDGET_MS = 45 * 60_000;
 
 export function sshTransport(host: string): Transport {
   return (input) => {
@@ -246,7 +251,11 @@ export function standFromEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): StandRunner | undefined {
   const { SAT_STAND_HOST: host, SAT_STAND_SOCKET: socket } = env;
-  if (host && socket) throw new Error("заданы и SAT_STAND_HOST, и SAT_STAND_SOCKET: нужен один");
+  // Падает шаг стенда, а не любая команда сайта: заметки и выпуск от стенда не зависят.
+  if (host && socket)
+    return () => {
+      throw new Error("заданы и SAT_STAND_HOST, и SAT_STAND_SOCKET: нужен один");
+    };
   if (socket) return remoteStand(version, socketTransport(socket));
   return host ? remoteStand(version, sshTransport(host), shellUp(env.SAT_STAND_UP)) : undefined;
 }
@@ -277,7 +286,7 @@ export function serve(input: string, deps: ServeDeps): Response {
       const files = new Map(req.files);
       const bad = badNames(files);
       if (bad.length) return { ok: false, error: `плохие имена файлов: ${bad.join(", ")}` };
-      const stand = deps.stand ?? localStand(deps.base);
+      const stand = deps.stand ?? localStand(deps.base, shellExec, STAND_BUDGET_MS);
       return { ok: true, results: stand(req.project, files, req.outputs, req.pyRun) };
     }
     if (req.op === "scheme" || req.op === "preview") {

@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { RunResults } from "../stand/runner.ts";
 import {
+  CALL_TIMEOUT_MS,
+  STAND_BUDGET_MS,
   callRemote,
   remoteStand,
   remoteVisuals,
@@ -196,8 +198,14 @@ test("standFromEnv: по умолчанию локально; сокет нед�
     /ENOENT/,
   );
   assert.equal(existsSync(mark), false);
-  assert.throws(
-    () => standFromEnv(V, { SAT_STAND_SOCKET: socket, SAT_STAND_HOST: "progon" }),
-    /нужен один/,
-  );
+  const both = standFromEnv(V, { SAT_STAND_SOCKET: socket, SAT_STAND_HOST: "progon" })!;
+  assert.throws(() => both("sat-kafka-1", new Map(), [], ""), /нужен один/); // падает шаг стенда, а не весь такт
+});
+
+test("пределы времени вложены: прогон < юнит стенда < клиент", () => {
+  const unit = readFileSync(join("ops", "stand", "site-stand@.service"), "utf8");
+  const unitMs = Number(/^RuntimeMaxSec=(\d+)min$/m.exec(unit)?.[1]) * 60_000;
+  // Запас: до 5 минут ожидания другого стенда, минута на прошлый вызов, минута на Docker, минута на уборку.
+  assert.ok(STAND_BUDGET_MS + 8 * 60_000 < unitMs, `${STAND_BUDGET_MS} и ${unitMs}`);
+  assert.ok(unitMs < CALL_TIMEOUT_MS);
 });

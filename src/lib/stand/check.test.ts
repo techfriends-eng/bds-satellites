@@ -225,6 +225,30 @@ test("раннер: таймаут снимает и то, что запусти
   assert.ok(await gone(Number(r.out.split("\n")[0])));
 });
 
+test("раннер: предел прогона делится на все файлы, compose down остаётся время", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
+  const calls: [string, number][] = [];
+  const exec: Exec = (cmd, _cwd, _env, timeoutMs) => {
+    calls.push([cmd, timeoutMs / 60_000]);
+    t.mock.timers.tick(cmd.startsWith("docker") ? 0 : timeoutMs); // каждый шаг висит до своего предела
+    return { rc: cmd === "bash run.sh" ? 0 : 124, out: "", seconds: 0 };
+  };
+  const names = Array.from({ length: 9 }, (_, i) => `ex${i}.sh`);
+  const files = new Map(["run.sh", ...names, "compose.yml"].map((n) => [n, ""]));
+  const work = mkdtempSync(join(tmpdir(), "stand-"));
+  const r = runStand(work, "sat-kafka-1", files, names, exec, "", 45 * 60_000);
+  assert.deepEqual(calls, [
+    ["bash run.sh", 25],
+    ["bash ex0.sh", 5],
+    ["bash ex1.sh", 5],
+    ["bash ex2.sh", 5],
+    ["bash ex3.sh", 3],
+    ["docker compose down -v --remove-orphans", 2],
+  ]);
+  assert.equal(r["ex8.sh"].rc, 124);
+  assert.match(r["ex8.sh"].out, /время прогона вышло/);
+});
+
 test("раннер: compose под любым именем останавливается", () => {
   for (const name of ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"]) {
     const cmds: string[] = [];

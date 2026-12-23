@@ -64,5 +64,5 @@ jobs:
         if: failure()
         run: |
           sudo journalctl --no-pager -n 150 -u 'bds-sat-ci-stand*' || true
-          sudo journalctl --no-pager -n 80 _UID="$(id -u bds-sat-stand)" || true
+          sudo journalctl --no-pager -n 80 _UID="$(id -u bds-sat-ci-stand)" || true
           sudo journalctl --no-pager -n 40 -t systemd | grep -i stand || true
