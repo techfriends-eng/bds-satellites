@@ -27,6 +27,7 @@ const ROOT = join(import.meta.dirname, "..", "..", "..");
 const cfg = parseSiteConfig(
   "site: {id: kafka, domain: kafka-school.ru}\nbrand: {primary: '#2F6F73', accent: '#A9CBD4', background: '#F4F8F9', text: '#232C3D'}\nselect: {keywords: [kafka]}\nstand: {images: [apache/kafka:4.3.2]}\n",
 );
+cfg.stand.base = mkdtempSync(join(tmpdir(), "stand-")); // на хосте автопроверок /var/lib недоступен
 const pre = (lang: string, body: string) =>
   `<pre class="EnlighterJSRAW" data-enlighter-language="${lang}">${body}</pre>`;
 
