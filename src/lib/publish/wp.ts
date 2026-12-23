@@ -95,24 +95,21 @@ export function postGone(err: unknown): boolean {
 async function wpRest(
   baseUrl: string,
   creds: WpCredentials,
-  method: "DELETE" | "POST" | "GET",
-  postId: number,
+  method: "DELETE" | "GET" | "POST",
+  path: string,
   doFetch: typeof fetch,
   body?: unknown,
 ): Promise<Response> {
-  return doFetch(
-    `${baseUrl.replace(/\/+$/, "")}/wp-json/wp/v2/posts/${postId}${method === "GET" ? "?context=edit" : ""}`,
-    {
-      method,
-      headers: {
-        Accept: "application/json",
-        ...(body ? { "Content-Type": "application/json" } : {}),
-        Authorization: `Basic ${Buffer.from(`${creds.username}:${creds.appPassword}`).toString("base64")}`,
-      },
-      body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(20_000),
+  return doFetch(`${baseUrl.replace(/\/+$/, "")}/wp-json/wp/v2/posts${path}`, {
+    method,
+    headers: {
+      Accept: "application/json",
+      ...(body ? { "Content-Type": "application/json" } : {}),
+      Authorization: `Basic ${Buffer.from(`${creds.username}:${creds.appPassword}`).toString("base64")}`,
     },
-  );
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(20_000),
+  });
 }
 
 /**
@@ -125,7 +122,7 @@ export async function trashPost(
   postId: number,
   doFetch: typeof fetch = fetch,
 ): Promise<void> {
-  const res = await wpRest(baseUrl, creds, "DELETE", postId, doFetch);
+  const res = await wpRest(baseUrl, creds, "DELETE", `/${postId}`, doFetch);
   if (res.ok) return;
   const body = await res.text();
   if (res.status === 410 && body.includes("rest_already_trashed")) return;
@@ -139,7 +136,7 @@ export async function unschedulePost(
   postId: number,
   doFetch: typeof fetch = fetch,
 ): Promise<void> {
-  const res = await wpRest(baseUrl, creds, "POST", postId, doFetch, { status: "draft" });
+  const res = await wpRest(baseUrl, creds, "POST", `/${postId}`, doFetch, { status: "draft" });
   if (!res.ok) throw new WpError(`POST posts/${postId} status=draft`, res.status, await res.text());
 }
 
@@ -150,7 +147,7 @@ export async function postSnapshot(
   postId: number,
   doFetch: typeof fetch = fetch,
 ): Promise<PostSnapshot> {
-  const res = await wpRest(baseUrl, creds, "GET", postId, doFetch);
+  const res = await wpRest(baseUrl, creds, "GET", `/${postId}?context=edit`, doFetch);
   if (!res.ok) throw new WpError(`GET posts/${postId}`, res.status, await res.text());
   const p = (await res.json()) as {
     status?: string;
@@ -183,6 +180,8 @@ type PublishDeps = {
   snapshot: (postId: number) => Promise<PostSnapshot>;
   /** `sat publish <id> --force`: автор согласен заменить свои правки версией конвейера. */
   overwrite?: boolean;
+  /** Черновик темы, созданный раньше, номер которого до базы не дошёл (`markedDraft`). */
+  findLost: (candidateId: number) => Promise<Published | null>;
   /** Занятые даты сайта (`date_gmt`) для расписания: читаются один раз за прогон, пополняются. */
   busy?: { dates: string[] | null };
   now?: () => Date;
@@ -260,18 +259,26 @@ export function postMark(candidateId: number): string {
 }
 
 /**
- * Черновик, созданный прошлым тактом, о котором база не узнала (таймаут ответа, падение процесса).
- * Свой — только с пометкой темы и ещё в статусе draft: чужую запись с тем же slug не трогаем.
+ * Черновик, созданный прошлым тактом, о котором база не узнала (таймаут ответа, падение процесса). Ищем по
+ * пометке, а не по slug: занятый slug WordPress молча меняет на slug-2, а занявшая его запись потом могла уйти.
  */
-async function lostPost(
-  deps: PublishDeps,
-  draft: DraftRef,
-  slug: string,
+export async function markedDraft(
+  baseUrl: string,
+  creds: WpCredentials,
+  candidateId: number,
+  doFetch: typeof fetch = fetch,
 ): Promise<Published | null> {
-  const found = await deps.wp.findEntry(slug, deps.creds);
-  if (found?.status !== "draft") return null;
-  const raw = await deps.wp.rawContent(found.id, deps.creds);
-  return raw.includes(postMark(draft.candidate_id)) ? found : null;
+  for (let page = 1; ; page++) {
+    const q = `status=draft&context=edit&search=${encodeURIComponent(`sat:${candidateId}`)}&per_page=100&page=${page}&_fields=id,link,status,content`;
+    const res = await wpRest(baseUrl, creds, "GET", `?${q}`, doFetch);
+    const text = await res.text();
+    if (!res.ok) throw new WpError("поиск потерянного черновика", res.status, text);
+    const rows = JSON.parse(text) as (Published & { content?: { raw?: string } })[];
+    // Поиск WordPress неточный: sat:5 находит и sat:51.
+    const own = rows.find((r) => r.content?.raw?.includes(postMark(candidateId)));
+    if (own) return { id: own.id, link: own.link, status: own.status };
+    if (rows.length < 100 || page >= Number(res.headers.get("x-wp-totalpages") ?? 1)) return null;
+  }
 }
 
 async function publishOnce(deps: PublishDeps, draft: DraftRef, slug: string): Promise<Outcome> {
@@ -304,7 +311,7 @@ async function publishOnce(deps: PublishDeps, draft: DraftRef, slug: string): Pr
       .run(p.id, p.link, p.status, draft.id);
   const see = (mark: string) =>
     db.prepare("UPDATE drafts SET wp_seen = ? WHERE id = ?").run(mark, draft.id);
-  const lost = draft.wp_post_id ? null : await lostPost(deps, draft, slug);
+  const lost = draft.wp_post_id ? null : await deps.findLost(draft.candidate_id);
   // Найденный — в базу до обновления: оно стирает пометку, и второй потерянный ответ снова дал бы дубль.
   if (lost) save(lost);
   const postId = draft.wp_post_id ?? lost?.id ?? null;

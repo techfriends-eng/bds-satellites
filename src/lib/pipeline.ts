@@ -41,6 +41,7 @@ import {
   weekSpent,
 } from "./llm/client.ts";
 import {
+  markedDraft,
   postGone,
   postSnapshot,
   publishDraft,
@@ -846,6 +847,7 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
             busy,
             snapshot,
             overwrite: ctx.overwrite,
+            findLost: (id) => markedDraft(baseUrl, creds, id),
           },
           d,
           slugOf(d.dir),

@@ -11,6 +11,7 @@ import { fingerprint, pendingMark, textPrint, type PostSnapshot } from "./seen.t
 import { writeSeen } from "./relink.ts";
 import {
   gateNote,
+  markedDraft,
   postGone,
   postSnapshot,
   rememberOld,
@@ -34,7 +35,11 @@ function memoryPost() {
   return { post, snapshot: async () => ({ ...post }) };
 }
 /** Запись без сверки правок: тест о другом, пост всегда такой, каким его оставил конвейер. */
-const untouched = { overwrite: true, snapshot: memoryPost().snapshot };
+const untouched = {
+  overwrite: true,
+  snapshot: memoryPost().snapshot,
+  findLost: async () => null,
+};
 
 const cfg = parseSiteConfig(
   "site: {id: kafka, domain: kafka-school.ru}\nbrand: {primary: '#2F6F73', accent: '#A9CBD4', background: '#F4F8F9', text: '#232C3D'}\nselect: {keywords: [kafka]}\npublish: {categories: [127]}\n",
@@ -462,8 +467,6 @@ test("сбой расписания и потерянный ответ WP не �
   });
   const wp = {
     uploadMedia: async () => ({ id: 1, sourceUrl: "u" }),
-    findEntry: async () => (posts[0] ? view(posts[0]) : null),
-    rawContent: async () => posts[0].raw,
     createEntry: async (i: { contentHtml: string }) => {
       const post = { id: 100 + posts.length, raw: i.contentHtml, status: "draft" };
       posts.push(post);
@@ -491,6 +494,7 @@ test("сбой расписания и потерянный ответ WP не �
         creds: { username: "u", appPassword: "p" },
         styleFailures: () => [],
         ...untouched,
+        findLost: async () => (posts[0] ? view(posts[0]) : null),
       },
       db.prepare("SELECT * FROM drafts WHERE id = 1").get() as never,
       "s1",
@@ -510,32 +514,31 @@ test("сбой расписания и потерянный ответ WP не �
   assert.equal(posts.length, 1);
 });
 
-test("чужой черновик с тем же slug не присваивается", async () => {
-  const { db } = setup();
-  const created: number[] = [];
-  const wp = {
-    uploadMedia: async () => ({ id: 1, sourceUrl: "u" }),
-    findEntry: async () => ({ id: 7, link: "L", slug: "s1", status: "draft" }),
-    rawContent: async () => "<p>текст автора</p><!-- sat:51 -->",
-    createEntry: async () => {
-      created.push(8);
-      return { id: 8, link: "L", slug: "s1-2", status: "draft" };
-    },
-    updateEntry: async () => assert.fail("чужую запись трогать нельзя"),
-  } as unknown as WpClient;
-  await publishDraft(
-    {
-      db,
-      cfg,
-      wp,
-      creds: { username: "u", appPassword: "p" },
-      styleFailures: () => [],
-      ...untouched,
-    },
-    db.prepare("SELECT * FROM drafts WHERE id = 1").get() as never,
-    "s1",
-  );
-  assert.deepEqual(created, [8]);
+test("потерянный черновик ищется по пометке темы: чужие и похожие номера не подходят", async () => {
+  const seen: string[] = [];
+  const all = [
+    { id: 7, link: "L", status: "draft", content: { raw: "текст автора, sat:5" } },
+    { id: 8, link: "L", status: "draft", content: { raw: "<p>a</p><!-- sat:51 -->" } },
+    ...Array.from({ length: 98 }, (_, i) => ({ id: 100 + i, content: { raw: "" } })),
+    { id: 9, link: "L9", status: "draft", content: { raw: "<p>a</p>\n<!-- sat:5 -->\n" } },
+  ];
+  const doFetch = (async (url: string) => {
+    seen.push(url);
+    const page = Number(new URL(url).searchParams.get("page"));
+    return new Response(JSON.stringify(all.slice((page - 1) * 100, page * 100)), {
+      headers: { "x-wp-totalpages": "2" },
+    });
+  }) as unknown as typeof fetch;
+  const creds = { username: "u", appPassword: "p" };
+  assert.deepEqual(await markedDraft("https://k/", creds, 5, doFetch), {
+    id: 9,
+    link: "L9",
+    status: "draft",
+  });
+  assert.match(seen[0], /^https:\/\/k\/wp-json\/wp\/v2\/posts\?status=draft&.*search=sat%3A5&/);
+  assert.equal(await markedDraft("https://k", creds, 6, doFetch), null);
+  const down = (async () => new Response("no", { status: 503 })) as unknown as typeof fetch;
+  await assert.rejects(markedDraft("https://k", creds, 5, down), WpError);
 });
 
 /** Сайт в памяти с одним постом: запись меняет пост, `fail` теряет ответ WP после записи. */
@@ -556,8 +559,6 @@ function site(post: PostSnapshot) {
       writes.push("media");
       return { id: 101, sourceUrl: `https://k/${i.filename}` };
     },
-    findEntry: async () => (writes.includes("create") ? view() : null),
-    rawContent: async () => post.content,
     createEntry: async (i: never) => {
       writes.push("create");
       put(i);
@@ -577,13 +578,14 @@ function site(post: PostSnapshot) {
       return view();
     },
   } as unknown as WpClient;
-  return { wp, writes, state };
+  const findLost = async () => (writes.includes("create") ? view() : null);
+  return { wp, writes, state, findLost };
 }
 
 function editing(status: "draft" | "future") {
   const { db, dir } = setup();
   const { post, snapshot } = memoryPost();
-  const { wp, writes, state } = site(post);
+  const { wp, writes, state, findLost } = site(post);
   const on = { ...cfg, publish: { ...cfg.publish, status, lane: 0 } };
   const go = (overwrite = false) =>
     publishDraft(
@@ -594,6 +596,7 @@ function editing(status: "draft" | "future") {
         creds: { username: "u", appPassword: "p" },
         styleFailures: () => [],
         snapshot,
+        findLost,
         overwrite,
       },
       db.prepare("SELECT * FROM drafts WHERE id = 1").get() as never,

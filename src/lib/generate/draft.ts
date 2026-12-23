@@ -177,11 +177,13 @@ export async function refreshSource(
  * поверх её файлов и с её gates.json ушла бы в её пост WP непроверенной.
  */
 export function freeSlug(db: Db, slug: string | undefined, id: number): string {
-  if (!/^[a-z0-9_]+$/.test(slug ?? "")) return `sat_${id}`;
-  const taken = (
-    db.prepare("SELECT dir FROM drafts WHERE candidate_id != ?").all(id) as { dir: string }[]
-  ).some((d) => basename(d.dir) === slug);
-  return taken ? `${slug}_${id}` : slug!;
+  const rows = db.prepare("SELECT dir FROM drafts WHERE candidate_id != ?").all(id);
+  const taken = new Set((rows as { dir: string }[]).map((d) => basename(d.dir)));
+  const own = /^[a-z0-9_]+$/.test(slug ?? "") ? slug! : `sat_${id}`;
+  // Запасное имя тоже могло достаться другой теме: kraft_14 бывает и slug от модели.
+  let free = own;
+  for (let n = 1; taken.has(free); n++) free = `${own}_${id}${n > 1 ? `_${n}` : ""}`;
+  return free;
 }
 
 /**
