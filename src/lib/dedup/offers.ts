@@ -56,8 +56,10 @@ export async function syncBdsOffers(
   cfg: SiteConfig,
   query: Query,
   now = new Date(),
+  /** Сколько новых предложений за вызов; 0 — только сверить решения. */
+  bdsPerRun = cfg.select.bdsPerRun,
 ): Promise<OfferStats> {
-  const { bdsMinRelevance, bdsMinDepth, bdsPerRun } = cfg.select;
+  const { bdsMinRelevance, bdsMinDepth } = cfg.select;
   const rows = db
     .prepare(
       `SELECT id, url_hash, url, source_id, kind, title, summary, score_relevance, score_depth, score_reason, status
