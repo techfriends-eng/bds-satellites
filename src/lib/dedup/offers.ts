@@ -29,10 +29,6 @@ export const OFFER_INSERT_SQL = `INSERT INTO sat.bds_offers
   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
   ON CONFLICT (url_hash) DO NOTHING`;
 
-/** Материал тем временем разобрали BDS или основной контур: карточка по нему не нужна. Показанную решает автор. */
-export const OFFER_CLOSE_SQL = `UPDATE sat.bds_offers SET status = 'expired', decided_at = now()
-  WHERE status = 'pending' AND card_sent_at IS NULL AND url_hash = ANY($1)`;
-
 type Row = {
   id: number;
   url_hash: string;
@@ -64,12 +60,6 @@ export async function syncBdsOffers(
   bdsPerRun = cfg.select.bdsPerRun,
 ): Promise<OfferStats> {
   const { bdsMinRelevance, bdsMinDepth } = cfg.select;
-  const taken = db
-    .prepare(
-      "SELECT url_hash FROM candidates WHERE status IN ('bds', 'radar') AND score_relevance >= ? AND score_depth >= ?",
-    )
-    .all(bdsMinRelevance, bdsMinDepth) as { url_hash: string }[];
-  if (taken.length) await query(OFFER_CLOSE_SQL, [taken.map((r) => r.url_hash)]);
   const rows = db
     .prepare(
       `SELECT id, url_hash, url, source_id, kind, title, summary, score_relevance, score_depth, score_reason, status

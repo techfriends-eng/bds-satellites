@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { parseSiteConfig } from "../config/site.ts";
 import { markBds } from "../dedup/bds.ts";
 import { urlHash } from "../dedup/keys.ts";
-import { OFFER_CLOSE_SQL, OFFER_INSERT_SQL } from "../dedup/offers.ts";
+import { OFFER_INSERT_SQL } from "../dedup/offers.ts";
 import { markRadar } from "../dedup/radar.ts";
 import { BudgetExceeded, type Llm } from "../llm/client.ts";
 import { selectStep } from "../pipeline.ts";
@@ -54,13 +54,11 @@ function ctxOf(mode: string, db: ReturnType<typeof openState>, ask: Llm["ask"], 
 /** Пустая таблица sat.bds_offers: что в неё записали. */
 function sat() {
   const inserted: string[] = [];
-  const closed: unknown[] = [];
   const query = async (sql: string, params: unknown[]) => {
     if (sql === OFFER_INSERT_SQL) inserted.push(String(params[2]));
-    if (sql === OFFER_CLOSE_SQL) closed.push(...(params[0] as string[]));
     return { rows: [] };
   };
-  return { query, inserted, closed };
+  return { query, inserted };
 }
 
 test("отбор читает prompts/site/select.md сайта", async () => {
@@ -127,8 +125,6 @@ test("тема в очереди предложений снова сверяе�
     s.query,
   );
   assert.deepEqual(s.inserted, ["https://y/free"]);
-  // Строка, что ещё ждёт карточки, закрывается: иначе карточка пришла бы на разобранный материал.
-  assert.deepEqual(s.closed, ["https://y/on-bds", "https://y/on-radar"].map(urlHash));
   assert.equal(status("https://y/on-bds"), "bds");
   assert.equal(status("https://y/on-radar"), "radar");
 });
