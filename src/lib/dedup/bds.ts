@@ -51,14 +51,21 @@ export async function syncBds(db: Db, base: string, getJson: GetJson): Promise<n
   for (let page = 1; ; page++) {
     params.set("page", String(page));
     const { body, totalPages } = await getJson(`${base}/wp-json/wp/v2/posts?${params}`);
+    // Сбор ловит ошибку сверки и идёт дальше: открытая транзакция унесла бы с собой все записи такта.
     db.exec("BEGIN");
-    for (const p of body as Post[]) {
-      upsert.run(p.link, p.modified_gmt);
-      clear.run(p.link);
-      for (const url of externalLinks(p.content.rendered, ownHost)) link.run(urlHash(url), p.link);
-      updated++;
+    try {
+      for (const p of body as Post[]) {
+        upsert.run(p.link, p.modified_gmt);
+        clear.run(p.link);
+        for (const url of externalLinks(p.content.rendered, ownHost))
+          link.run(urlHash(url), p.link);
+        updated++;
+      }
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
     }
-    db.exec("COMMIT");
     if (page >= totalPages) break;
   }
   return updated;

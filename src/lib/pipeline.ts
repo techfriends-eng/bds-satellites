@@ -19,6 +19,7 @@ import {
   revisionsDone,
   rework,
   slugOf,
+  standFailed,
   type GateDeps,
 } from "./gates/run.ts";
 import {
@@ -39,14 +40,14 @@ import {
   TIMER_COMMANDS,
   weekSpent,
 } from "./llm/client.ts";
-import { postGone, publishDraft, trashPost, unschedulePost } from "./publish/wp.ts";
+import { markedDraft, postGone, publishDraft, trashPost, unschedulePost } from "./publish/wp.ts";
 import { relink } from "./publish/relink.ts";
 import { manualPath, mediumFeedUrl } from "./research/source.ts";
 import { pick, score } from "./select/rank.ts";
 import { prefilter } from "./select/prefilter.ts";
 import { adopt } from "./sources/adopt.ts";
 import { collect, feedErrorStats } from "./sources/collect.ts";
-import { checkDraft } from "./stand/check.ts";
+import { checkDraft, fixesLeft } from "./stand/check.ts";
 import { CANDIDATE_COLS, nowIso, openState, type Db } from "./store/db.ts";
 import { weekStart } from "./schedule.ts";
 import { loadStyle } from "./style/rules.ts";
@@ -302,6 +303,11 @@ export function dropExhausted(
   if (status !== "gate_failed") return; // стенд не прошёл — это не провал текста
   const done = revisionsDone(db, id);
   if (done < cfg.gates.maxRevisionsTotal) return;
+  // Проверки упали из-за стенда, а не текста: это тоже не повод снимать (ADR 0004).
+  const draft = db.prepare("SELECT dir FROM drafts WHERE candidate_id = ?").get(id) as
+    | { dir: string }
+    | undefined;
+  if (draft && standFailed(draft.dir)) return;
   const reason = `проверки не пройдены за ${done} правок, тема снята`;
   db.prepare("UPDATE candidates SET status = 'rejected', score_reason = ? WHERE id = ?").run(
     reason,
@@ -438,6 +444,21 @@ export async function runSteps<S extends AnyStep>(
     }
   }
   return error;
+}
+
+/** Починки стенда кончились: тема не снимается (ADR 0004), но и не молчит — ошибка этапа, код 1. */
+export function standStuck(
+  ctx: Pick<Ctx, "db" | "cfg"> & { journal: { stats: Record<string, unknown> } },
+  id: number,
+): void {
+  const { status } = ctx.db.prepare("SELECT status FROM candidates WHERE id = ?").get(id) as {
+    status: string;
+  };
+  if (status !== "run_failed" || fixesLeft(ctx.db, ctx.cfg, id) > 0) return;
+  const list = (ctx.journal.stats.errors ??= []) as string[];
+  list.push(
+    `stand ${id}: код не прошёл стенд, починки кончились, нужен sat rework ${id} (--force, если правки выбраны)`,
+  );
 }
 
 const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
@@ -609,6 +630,7 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
       dropStrayPreviews(d.dir);
       try {
         if (await finish(ctx.gateDeps, d, slugOf(d.dir))) continue;
+        standStuck(ctx, d.candidate_id);
         dropExhausted(ctx, d.candidate_id);
       } catch (err) {
         errorOf(ctx, "revise", d.candidate_id, err);
@@ -682,7 +704,7 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
     // rejected — тема, снятая после потолка правок (ADR 0004): автор возвращает её явным id.
     for (const d of drafts(
       ctx.db,
-      ["ready", "gate_failed", "ran", "run_failed", "rejected"],
+      ["ready", "gate_failed", "drafted", "ran", "run_failed", "rejected"],
       ctx.ids,
     )) {
       const slug = slugOf(d.dir);
@@ -751,7 +773,8 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
     }
   },
   async publish(ctx) {
-    const wp = createWp({ baseUrl: readSecret("WP_URL") });
+    const baseUrl = readSecret("WP_URL");
+    const wp = createWp({ baseUrl });
     const creds = { username: readSecret("WP_USER"), appPassword: readSecret("WP_APP_PASSWORD") };
     const styleFailures = (dir: string, slug: string) =>
       lint(ctx.gateDeps.lintPy, dir, slug, ctx.cfg.domain, slug).style;
@@ -771,7 +794,15 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
           }
         }
         const res = await publishDraft(
-          { db: ctx.db, cfg: ctx.cfg, wp, creds, styleFailures, busy },
+          {
+            db: ctx.db,
+            cfg: ctx.cfg,
+            wp,
+            creds,
+            styleFailures,
+            busy,
+            findLost: (id) => markedDraft(baseUrl, creds, id),
+          },
           d,
           slugOf(d.dir),
         );

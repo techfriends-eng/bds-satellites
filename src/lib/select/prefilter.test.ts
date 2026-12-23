@@ -161,3 +161,15 @@ select: {keywords: [kafka]}
   const counts = prefilter(db, yt, new Date("2026-10-28T00:00:00Z"));
   assert.deepEqual(counts, { shorts: 1, org_video: 12, pass: 2 });
 });
+
+test("сбой сверки BDS посреди страницы не оставляет открытую транзакцию", async () => {
+  const db = openState(":memory:");
+  await assert.rejects(
+    syncBds(db, "https://bigdataschool.ru", async () => ({
+      body: { code: "error" },
+      totalPages: 1,
+    })),
+  );
+  db.exec("BEGIN"); // при незакрытой транзакции здесь ошибка
+  db.exec("COMMIT");
+});
