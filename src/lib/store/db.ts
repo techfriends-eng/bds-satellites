@@ -61,6 +61,8 @@ const MIGRATIONS: string[] = [
   "ALTER TABLE llm_calls ADD COLUMN command TEXT",
   // Отпечаток поста WP после последней записи конвейера: по нему видны правки автора (publish/seen.ts).
   "ALTER TABLE drafts ADD COLUMN wp_seen TEXT",
+  // Сколько раз модель отбора ответила, но не дала кандидату числовой оценки (select/rank.ts).
+  "ALTER TABLE candidates ADD COLUMN score_tries INTEGER NOT NULL DEFAULT 0",
 ];
 
 export type Db = DatabaseSync;

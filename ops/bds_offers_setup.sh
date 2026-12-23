@@ -11,6 +11,7 @@
 # Смена пароля: убрать строку SAT_OFFERS_DB_URL из /etc/stack-radar.env и запустить скрипт снова.
 # Откат: убрать обе переменные из env и строку sat_radar из pg_hba, `systemctl reload postgresql`,
 # `systemctl restart stack-radar`; `sudo -u postgres psql -d sat -c 'DROP TABLE sat.bds_offers; DROP ROLE sat_radar'`.
+# Готовой таблице статус `taken` добавляет ops/bds_offers_taken.sh.
 # Спутники без таблицы пишут ошибку в stats.bds_offers_error и не добирают темы — откатывать вместе с
 # тегом пакета ниже 0.1.56 в сайтах.
 set -euo pipefail
@@ -39,13 +40,14 @@ CREATE TABLE IF NOT EXISTS sat.bds_offers (
   reason          text,
   offered_at      timestamptz NOT NULL DEFAULT now(),
   status          text NOT NULL DEFAULT 'pending'
-                  CHECK (status IN ('pending', 'approved', 'rejected', 'expired')),
+                  CHECK (status IN ('pending', 'approved', 'rejected', 'expired', 'taken')),
   decided_at      timestamptz,
   card_msg_id     bigint,                        -- карточка Stack Radar в теме longreadBDS
   card_sent_at    timestamptz
 );
 CREATE INDEX IF NOT EXISTS bds_offers_status ON sat.bds_offers (status);
-GRANT SELECT, INSERT, UPDATE ON sat.bds_offers TO sat_writer;
+REVOKE UPDATE ON sat.bds_offers FROM sat_writer;
+GRANT SELECT, INSERT, UPDATE (status, decided_at) ON sat.bds_offers TO sat_writer;
 GRANT USAGE ON SEQUENCE sat.bds_offers_id_seq TO sat_writer;
 GRANT SELECT ON sat.bds_offers TO sat_hub;
 SQL

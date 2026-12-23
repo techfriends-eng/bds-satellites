@@ -73,12 +73,16 @@ export async function syncBds(db: Db, base: string, getJson: GetJson): Promise<n
   return updated;
 }
 
+/**
+ * Очередь и предложения (`bds_offer`) сверяются наравне с новыми: тема ждёт карточки или решения днями, и BDS за это
+ * время мог сам сослаться на материал.
+ */
 export function markBds(db: Db): number {
   const r = db
     .prepare(
       `UPDATE candidates SET status = 'bds',
          bds_post = (SELECT min(post_link) FROM bds_links l WHERE l.url_hash = candidates.url_hash)
-       WHERE status = 'new' AND url_hash IN (SELECT url_hash FROM bds_links)`,
+       WHERE status IN ('new', 'bds_offer') AND url_hash IN (SELECT url_hash FROM bds_links)`,
     )
     .run();
   return Number(r.changes);

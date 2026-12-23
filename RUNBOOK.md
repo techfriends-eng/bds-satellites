@@ -102,10 +102,17 @@ supan8n недоступен — план и статья идут без фра
 Предложения BDS (ADR 0005, с 0.1.56): отбор после оценки отдаёт кандидатов от `select.bdsMinRelevance` /
 `bdsMinDepth` (8/6 с 0.1.59, было 9/7) в `sat.bds_offers` (статус кандидата `bds_offer`), карточку с кнопками шлёт Stack Radar
 (RUNBOOK stack-radar §8, трек «Лонгрид BDS»). Решения сверяются в начале каждого отбора: `approved` —
-`radar`, `rejected`/`expired` и оставшееся без ответа 14 дней (от показа карточки, без карточки — от предложения) — `new`. Счётчики — `sat.runs.stats.bds_offers`
+`radar`, `taken` — тоже `radar`, `rejected`/`expired` и оставшееся без ответа 14 дней (от показа карточки, без карточки — от предложения) — `new`. Счётчики — `sat.runs.stats.bds_offers`
 (`offered`, `queued`, `pending`, `bds`, `returned`), сбой базы — `stats.bds_offers_error` (темы в этот отбор
 не добираются). Таблицу и роль `sat_radar` ставит `ops/bds_offers_setup.sh` (автор, с wsa100). Очередь:
 `sudo -u postgres psql -d sat -c "select id, site, status, score_relevance, score_depth, left(title,60) from sat.bds_offers order by offered_at desc limit 20"`.
+Статус `taken` («занято»): bigdataschool.ru сослался на материал раньше решения по карточке. Ставит его отбор любого
+сайта (`stats.bds_offers.taken`), тема не достаётся никому. `expired` для этого не годится: он отдаёт тему спутнику.
+Включается один раз и последним, `bash /home/ubuntu/work/bds-satellites/ops/bds_offers_taken.sh` с wsa100, когда на
+auto08 уже стоят этот пакет на всех сайтах и в bds-offers, вид `flow.snapshot` из bds-overseer и Stack Radar. До
+этого в сводке `stats.bds_offers.taken_error`, остальное работает. Откат — тот же скрипт с `rollback`,
+до возврата прежнего пакета на сайты.
+Кандидат `radar` со `skip_reason = stack_radar` снят из-за новости Stack Radar и вернётся, если её отклонят.
 Вернуть предложение спутнику руками: `update sat.bds_offers set status = 'rejected', decided_at = now() where id = …`.
 
 Режим «только предложения» (ADR 0005 п. 5, с 0.1.59): `mode: offers` в `config/site.yaml`. Это конфиг `bds`,
@@ -152,7 +159,10 @@ deploy key `~/.ssh/github-bds-sat-<site>*` (не `authorized_keys`, он нуж�
   сутки (`ALERT_REPEAT_HOURS=24` в drop-in, ставит `install-site.sh`; без него штатные 6 ч дают до 3 тревог
   в сутки при тактах раз в 8 ч). До v0.1.79 такт с ошибкой этапа выходил с 0 (kafka 11.12 23:00 UTC).
 - `ops/checks.d/bds-satellites.sh` на auto08: `sat_run:<site>` (нет прогона без ошибки 26/50 ч),
-  `sat_last:<site>` (последний прогон с ошибкой), `sat_stuck` (черновики без прохода проверок > 14 суток), `sat_db`.
+  `sat_last:<site>` (последний прогон с ошибкой), `sat_stuck` (черновики без прохода проверок > 14 суток), `sat_db`
+  (база не отвечает; каждый из трёх запросов не дольше 20 с, `MONITORING_DB_TIMEOUT`). Пока `sat_db` crit, остальные
+  ключи `sat_*` не обновляются: в `health.check_state` стоит их последний уровень со старым `seen_at`, после возврата
+  базы они появятся со следующим тактом.
 - Баланс OpenRouter — общий сторож toolkit `openrouter_credits` на auto08 (≥ toolkit 0.16.0): warn меньше $5,
   crit меньше $1. Видит пустой баланс раньше, чем `sat_run` — по тишине прогонов через двое суток.
 - Хаб: «Спутники» — статьи и прогоны, расход, ошибки.

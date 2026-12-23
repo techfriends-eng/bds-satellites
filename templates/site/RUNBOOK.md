@@ -87,7 +87,7 @@ webmaster (файловый менеджер Timeweb или ssh, у нас до�
 ```bash
 ssh auto08 'sudo -u bds-sat-__SITE__ -H bash -lc "set -a; . /etc/bds-sat-__SITE__.env; set +a; /opt/bds-sat-__SITE__/node_modules/bds-satellites/ops/selfcheck.sh"'   # все OK, включая Docker и образ bds-sat-visuals
 ssh auto08 'sudo systemctl start bds-sat-__SITE__.service; journalctl -u bds-sat-__SITE__ -n 5 --no-pager'  # не в свой день — «пропуск»
-ssh auto08 'sudo systemctl set-environment SAT_FORCE=1 && sudo systemctl start --no-block bds-sat-__SITE__.service && sudo systemctl unset-environment SAT_FORCE'   # полный прогон всех шагов (sat run)
+bash /home/ubuntu/work/bds-prompts/ops/sat_run.sh __SITE__   # полный прогон всех шагов (sat run)
 ssh auto08 'systemctl is-active bds-sat-__SITE__; journalctl -u bds-sat-__SITE__ -n 30 --no-pager -o cat'   # inactive — готово, JSON итога в конце
 ```
 
