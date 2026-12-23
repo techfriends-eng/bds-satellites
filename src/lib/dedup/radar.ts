@@ -13,10 +13,10 @@ export type QueryUrls = () => Promise<string[]>;
 
 export async function markRadar(db: Db, takenUrls: QueryUrls): Promise<number> {
   const taken = new Set((await takenUrls()).map(urlHash));
-  const rows = db.prepare("SELECT id, url_hash FROM candidates WHERE status = 'new'").all() as {
-    id: number;
-    url_hash: string;
-  }[];
+  // `bds_offer` тоже: пока тема ждёт в очереди предложений, её мог взять основной контур.
+  const rows = db
+    .prepare("SELECT id, url_hash FROM candidates WHERE status IN ('new', 'bds_offer')")
+    .all() as { id: number; url_hash: string }[];
   const mark = db.prepare("UPDATE candidates SET status = 'radar' WHERE id = ?");
   let n = 0;
   for (const r of rows) {
