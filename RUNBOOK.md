@@ -238,7 +238,7 @@ sudo -u bds-sat-<site> ssh-keygen -q -t ed25519 -N '' -C 'bds-sat-<site>@auto08'
 2. progon, остатки ADR 0007: `id bds-sat-<site>` должен ответить «no such user» или одной своей группой. Иначе убрать группу
    `docker` (`sudo gpasswd -d bds-sat-<site> docker`), старые `/opt/bds-sat-<site>` и `~bds-sat-<site>/.ssh/*` в архив.
    Затем с wsa100, progon включён: `ops/deploy-stand.sh <site> <файл .pub>`, затем `stand-check.sh <site>` на progon: все пробы
-   «закрыто», после вызова пусто, код 0. Место: `df -h /var/lib`, до 20 ГБ образов на сайт.
+   «закрыто», после вызова пусто, код 0. Место: `df -h /var/lib`, до 12 ГБ образов на сайт, свободно не меньше 12 ГБ.
 3. auto08, в `/etc/bds-sat-<site>.env` (копия до правки): `SAT_STAND_HOST`, `SAT_STAND_UP`, `PROGON_ID`, `PROGON_REGION`
    (`deploy/bds-sat.env.example`), затем `ops/selfcheck.sh` и один такт со стендом. Начать с одного сайта.
 
@@ -259,7 +259,7 @@ sudo systemctl daemon-reload
 sudo userdel bds-sat-<site>-stand && sudo userdel bds-sat-<site>                  # вместе с диапазонами subuid и subgid
 ```
 
-Журнал на progon: `journalctl -u 'bds-sat-<site>-stand@*'`. Образы больше 20 ГБ стенд стирает сам перед следующим вызовом;
+Журнал на progon: `journalctl -u 'bds-sat-<site>-stand@*'`. Свои образы стенд стирает сам перед следующим вызовом, если их больше 12 ГБ или на диске свободно меньше 12 ГБ;
 внутри вызова предела на диск нет. Общий `docker image prune` их не видит. `stand-check.sh` повторять после обновления
 Docker или systemd.
 
@@ -281,6 +281,8 @@ Docker или systemd.
 | журнал: `stand <id>: код не прошёл стенд, починки кончились` | после последней правки текста стенд не прошёл, починок было три прогона по `stand.maxFixes`; платных вызовов у темы больше нет, стенд каждый второй такт пробуется снова | сбой окружения чинится сам после ремонта стенда; иначе `sat rework <id>`, при выбранном потолке правок с `--force` |
 | `хост стенда: код 1: connect ENOENT` или `ECONNREFUSED` на `/run/bds-sat-<site>-stand.sock` | сокет стенда на progon не поднят | на progon `sudo systemctl start bds-sat-<site>-stand.socket`, затем `stand-check.sh <site>`. Срочно нужен такт: откат из §10 |
 | `договор стенда …, в запросе …` | изменились оболочки в `ops/`, progon не обновлён | `ops/deploy-stand.sh <site>` (§6) |
+| `на progon свободно … МБ, нужно …` | диск progon занят чужими файлами, свои образы стенд уже стёр. Около порога образы стираются и между кругами одной темы | освободить место на progon: `sudo du -xsh /home/*/* /var/lib/*`, владельца файлов спросить |
+| `Docker стенда не поднялся` | rootless Docker дважды завершился при старте или не ответил за минуту | журнал юнита на progon (§10); разовый сбой пройдёт в следующий такт |
 | `не включился хост стенда: …` | нет прав AWS, или progon включён, а ssh не отвечает | проверить `stand_progon.sh status` с wsa100; включён и молчит: выключить и повторить такт |
 | `stats.stand_waiting` в журнале | на progon дольше 20 минут шёл чужой прогон | ничего: следующий такт повторит. Три такта подряд: причина в записи. «Замок занят»: развести расписание. «Чужие контейнеры» или «прошлый вызов ещё идёт»: на progon `pgrep -a containerd-shim` и `systemctl list-units 'bds-sat-*-stand@*'`, найти зависший прогон |
 | `run.json` или проверка `code_ran`: «нет блока run.sh», «плохие имена файлов: …» | в черновике нет блока `run.sh` или имя файла негодное (kafka 596, spark 462/520/627, python 1848, ночь 12.12) | ничего: тема сама идёт в правку, которая добавляет `run.sh`; не вышло за `gates.maxRevisionsTotal` правок, снимается (`stats.dropped`). До этой версии стояла молча |
