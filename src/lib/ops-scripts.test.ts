@@ -116,3 +116,77 @@ test("пароль sat_radar не попадает в аргументы ком�
   assert.match(s.read("argv"), /^psql postgresql:\/\/sat_radar@127\.0\.0\.1:5432\/sat /m);
   assert.doesNotMatch(s.read("argv") + r.out, /radarsecret/);
 });
+
+/** Сторож базы sat, как его подключает check.sh: `source` при готовых note и grade; `psql` подставной. */
+function satChecks(psql: string, env: NodeJS.ProcessEnv = {}) {
+  const s = stand({ sudo: 'shift 2; exec "$@"', psql });
+  writeFileSync(
+    join(s.fix, "host.sh"),
+    `note() { echo "$1|$2|$3"; }
+grade() { [[ $1 =~ ^[0-9]+$ ]] || { echo warn; return; }; if (( $1 >= $3 )); then echo crit; elif (( $1 >= $2 )); then echo warn; else echo ok; fi; }
+load() { . "$1"; }
+load "${join(OPS, "checks.d/bds-satellites.sh")}"
+echo дальше`,
+  );
+  const r = spawnSync("bash", [join(s.fix, "host.sh")], {
+    encoding: "utf8",
+    timeout: 15_000,
+    env: {
+      ...process.env,
+      PATH: `${join(s.fix, "bin")}:${process.env.PATH}`,
+      MONITORING_DB_TIMEOUT: "1",
+      ...env,
+    },
+  });
+  return r.stdout.trim().split("\n");
+}
+
+const SAT_ROWS = `case "$*" in
+  *"distinct on"*) printf 'kafka|2026-12-23 10:00|\\nspark|2026-12-23 10:00|нет сети\\n' ;;
+  *"from sat.runs"*) printf 'kafka|3\\nspark|51\\n' ;;
+  *"select 1"*) echo 1 ;;`;
+
+test("сторож sat: возраст прогонов, последняя ошибка и застрявшие черновики", () => {
+  assert.deepEqual(satChecks(`${SAT_ROWS}\n  *) echo 4 ;;\nesac`), [
+    "sat_db|ok|база sat отвечает",
+    "sat_run:kafka|ok|3 ч назад",
+    "sat_run:spark|crit|51 ч назад",
+    "sat_last:kafka|ok|последний прогон 2026-12-23 10:00 без ошибки",
+    "sat_last:spark|warn|последний прогон 2026-12-23 10:00 с ошибкой: нет сети",
+    "sat_stuck|warn|4 черновиков без прохода проверок > 14 сут",
+    "дальше",
+  ]);
+});
+
+test("сторож sat: база зависла или отказала на любом запросе — sat_db crit, остальные проверки идут", () => {
+  const down = ["sat_db|crit|база sat недоступна или не отвечает", "дальше"];
+  assert.deepEqual(satChecks("exec sleep 60"), down);
+  assert.deepEqual(satChecks(`${SAT_ROWS}\n  *) exec sleep 60 ;;\nesac`), down);
+  // Прежний скрипт на этом отказе писал «0 черновиков»: `select 1` и запросы к sat.runs проходят.
+  assert.deepEqual(satChecks(`${SAT_ROWS}\n  *) exit 1 ;;\nesac`), down);
+});
+
+test("сторож sat: отказ базы, затем восстановление — следующий такт снимает sat_db", () => {
+  const level = (rows: string[]) => rows.find((r) => r.startsWith("sat_db|"))?.split("|")[1];
+  assert.equal(level(satChecks("exit 2")), "crit");
+  assert.equal(level(satChecks(`${SAT_ROWS}\n  *) echo 0 ;;\nesac`)), "ok");
+});
+
+test("сторож sat: у каждого запроса предел времени и остановка на ошибке; кластер уже лежит — запросов нет", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sat-argv-"));
+  const log = join(dir, "argv");
+  const psql = `printf '%s\\0' "$*" >>"${log}"; ${SAT_ROWS}\n  *) echo 0 ;;\nesac`;
+  satChecks(psql);
+  const calls = readFileSync(log, "utf8").split("\0").slice(0, -1);
+  assert.equal(calls.length, 3);
+  for (const c of calls) {
+    assert.match(c, /-v ON_ERROR_STOP=1 /);
+    assert.match(c, /-c set statement_timeout = '15s'; /);
+  }
+  writeFileSync(log, "");
+  assert.deepEqual(satChecks(psql, { PG_DOWN: "1" }), [
+    "sat_db|crit|база sat недоступна или не отвечает",
+    "дальше",
+  ]);
+  assert.equal(readFileSync(log, "utf8"), "");
+});
