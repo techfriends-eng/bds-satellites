@@ -7,9 +7,11 @@
 # этот сторож снаружи.
 
 # Предел времени на запрос — свой и у базы: зависшая sat иначе держит весь check.sh, а с ним тревоги всех проектов.
+# PG_DOWN ставит check.sh (toolkit с 0.30.0), когда кластер уже не ответил: ждать его второй раз незачем.
 psql_sat() { # [ключи psql...] <запрос>
+  [ -z "${PG_DOWN:-}" ] || return 1
   timeout -k 5 "${MONITORING_DB_TIMEOUT:-20}" sudo -u postgres psql -qtAX -v ON_ERROR_STOP=1 -d sat \
-    -c "set statement_timeout = '15s'" "${@:1:$#-1}" -c "${!#}" 2>/dev/null
+    "${@:1:$#-1}" -c "set statement_timeout = '15s'; ${!#}" 2>/dev/null
 }
 
 # Где смотреть лог такта. Сайты kafka, spark, python — юниты systemd на auto08 (ADR 0007/0008, не progon);
@@ -45,6 +47,8 @@ if ! {
   note sat_db crit "база sat недоступна или не отвечает" "sudo -u postgres psql -d sat -c '\\dt sat.*'"
   return 0
 fi
+# Без этой строки sat_db оставался бы crit в истории и после возврата базы: снять уровень может только новая запись.
+note sat_db ok "база sat отвечает"
 
 # Возраст последнего прогона без ошибки по каждому сайту. Такты (ADR 0002 §3) в 02, 10 и 18 МСК,
 # каждый пишет строку и без работы: между тактами 8 ч. warn — пропущены три такта подряд (26 ч),

@@ -118,7 +118,7 @@ test("пароль sat_radar не попадает в аргументы ком�
 });
 
 /** Сторож базы sat, как его подключает check.sh: `source` при готовых note и grade; `psql` подставной. */
-function satChecks(psql: string) {
+function satChecks(psql: string, env: NodeJS.ProcessEnv = {}) {
   const s = stand({ sudo: 'shift 2; exec "$@"', psql });
   writeFileSync(
     join(s.fix, "host.sh"),
@@ -135,6 +135,7 @@ echo дальше`,
       ...process.env,
       PATH: `${join(s.fix, "bin")}:${process.env.PATH}`,
       MONITORING_DB_TIMEOUT: "1",
+      ...env,
     },
   });
   return r.stdout.trim().split("\n");
@@ -142,10 +143,12 @@ echo дальше`,
 
 const SAT_ROWS = `case "$*" in
   *"distinct on"*) printf 'kafka|2026-12-23 10:00|\\nspark|2026-12-23 10:00|нет сети\\n' ;;
-  *"from sat.runs"*) printf 'kafka|3\\nspark|51\\n' ;;`;
+  *"from sat.runs"*) printf 'kafka|3\\nspark|51\\n' ;;
+  *"select 1"*) echo 1 ;;`;
 
 test("сторож sat: возраст прогонов, последняя ошибка и застрявшие черновики", () => {
   assert.deepEqual(satChecks(`${SAT_ROWS}\n  *) echo 4 ;;\nesac`), [
+    "sat_db|ok|база sat отвечает",
     "sat_run:kafka|ok|3 ч назад",
     "sat_run:spark|crit|51 ч назад",
     "sat_last:kafka|ok|последний прогон 2026-12-23 10:00 без ошибки",
@@ -159,5 +162,25 @@ test("сторож sat: база зависла или отказала на л�
   const down = ["sat_db|crit|база sat недоступна или не отвечает", "дальше"];
   assert.deepEqual(satChecks("exec sleep 60"), down);
   assert.deepEqual(satChecks(`${SAT_ROWS}\n  *) exec sleep 60 ;;\nesac`), down);
+  // Прежний скрипт на этом отказе писал «0 черновиков»: `select 1` и запросы к sat.runs проходят.
   assert.deepEqual(satChecks(`${SAT_ROWS}\n  *) exit 1 ;;\nesac`), down);
+});
+
+test("сторож sat: у каждого запроса предел времени и остановка на ошибке; кластер уже лежит — запросов нет", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sat-argv-"));
+  const log = join(dir, "argv");
+  const psql = `printf '%s\\0' "$*" >>"${log}"; ${SAT_ROWS}\n  *) echo 0 ;;\nesac`;
+  satChecks(psql);
+  const calls = readFileSync(log, "utf8").split("\0").slice(0, -1);
+  assert.equal(calls.length, 3);
+  for (const c of calls) {
+    assert.match(c, /-v ON_ERROR_STOP=1 /);
+    assert.match(c, /-c set statement_timeout = '15s'; /);
+  }
+  writeFileSync(log, "");
+  assert.deepEqual(satChecks(psql, { PG_DOWN: "1" }), [
+    "sat_db|crit|база sat недоступна или не отвечает",
+    "дальше",
+  ]);
+  assert.equal(readFileSync(log, "utf8"), "");
 });
