@@ -41,8 +41,8 @@ jobs:
           sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
           echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" \
             | sudo tee /etc/apt/sources.list.d/docker.list
-          # Особенность образа раннера: XDG_CONFIG_HOME для всех пользователей указывает в /home/runner.
-          sudo sed -i '/^XDG_CONFIG_HOME=/d' /etc/environment
+          # Особенность образа раннера: XDG_CONFIG_HOME и XDG_RUNTIME_DIR у всех пользователей указывают на runner.
+          sudo sed -i '/^XDG_/d' /etc/environment
       - name: установка стенда, дважды, общий Docker не перезапущен
         run: |
           before=$(systemctl show docker.service -p MainPID,ActiveEnterTimestamp; dpkg-query -W docker-ce)
