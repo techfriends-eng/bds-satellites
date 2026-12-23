@@ -351,38 +351,38 @@ function deleteDenied(err: unknown): boolean {
 }
 
 /**
- * `sat rework <id> --force` возвращает тему: пост, удалённый в WP (`deleted`) или лежащий в корзине
- * (`trash`), к ней больше не привязан, и публикация создаёт новый. Без этого правка проходила гейты, а
- * publish снова снимал тему на 404 (04.12 spark 562, пост 9225) либо каждым тактом обновлял пост в
- * корзине, и статья не выходила. Корзину сверяем с сайтом: автор мог вернуть пост оттуда, тогда он
- * остаётся у темы (`kept`), а вышедший (`live`) закрывает её.
+ * `sat rework <id> --force` возвращает тему: пост, удалённый в WP или лежащий в корзине, к ней больше не
+ * привязан, и публикация создаёт новый (`forgotten`). Без этого правка проходила гейты, а publish снова
+ * снимал тему на 404 (04.12 spark 562, пост 9225) либо каждым тактом обновлял пост в корзине, и статья не
+ * выходила. Спрашиваем сайт, а не базу: в корзину пост мог отправить и достать оттуда автор. Живой пост
+ * остаётся у темы (`kept`), базу при этом не трогаем: сорвись переделка, `trashRejected` принял бы
+ * возвращённый автором пост за невышедший и удалил. Вышедший пост закрывает тему (`live`).
  */
 export async function returnPost(
   db: Db,
   draft: { id: number; candidate_id: number; wp_post_id: number | null; wp_status: string | null },
   status: WpPostOps["status"],
 ): Promise<"forgotten" | "kept" | "live"> {
-  const { id, wp_post_id: post } = draft;
-  if (!post || !["deleted", "trash"].includes(draft.wp_status ?? "")) return "kept";
-  if (draft.wp_status === "trash") {
-    const now = await status(post).catch((err: unknown) => {
-      if (postGone(err)) return null;
-      throw err;
-    });
-    if (now && now.status !== "trash") {
-      db.prepare("UPDATE drafts SET wp_status = ?, wp_url = ? WHERE id = ?").run(
-        now.status,
-        now.link,
-        id,
-      );
-      if (now.status !== "publish") return "kept";
-      db.prepare("UPDATE candidates SET status = 'published' WHERE id = ?").run(draft.candidate_id);
-      return "live";
-    }
+  if (!draft.wp_post_id) return "kept";
+  const now =
+    draft.wp_status === "deleted"
+      ? null
+      : await status(draft.wp_post_id).catch((err: unknown) => {
+          if (postGone(err)) return null;
+          throw err;
+        });
+  if (now?.status === "publish") {
+    db.prepare("UPDATE drafts SET wp_status = 'publish', wp_url = ? WHERE id = ?").run(
+      now.link,
+      draft.id,
+    );
+    db.prepare("UPDATE candidates SET status = 'published' WHERE id = ?").run(draft.candidate_id);
+    return "live";
   }
+  if (now && now.status !== "trash") return "kept";
   db.prepare(
     "UPDATE drafts SET wp_post_id = NULL, wp_url = NULL, wp_status = NULL, wp_seen = NULL WHERE id = ?",
-  ).run(id);
+  ).run(draft.id);
   return "forgotten";
 }
 
@@ -748,20 +748,12 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
       }
       try {
         if (ctx.force) {
-          const site = () => ({
-            baseUrl: readSecret("WP_URL"),
-            creds: { username: readSecret("WP_USER"), appPassword: readSecret("WP_APP_PASSWORD") },
-          });
-          const back = await returnPost(ctx.db, d, async (id) => {
-            const { baseUrl, creds } = site();
-            return createWp({ baseUrl }).getEntryStatus(id, creds);
-          });
-          // Пост вернули из корзины: отпечаток нужен до переделки, пока текст на диске прежний.
-          if (back === "kept" && d.wp_status === "trash")
-            await rememberOld(ctx.db, ctx.cfg, (id) => {
-              const { baseUrl, creds } = site();
-              return postSnapshot(baseUrl, creds, id);
-            });
+          const back = await returnPost(ctx.db, d, (id) =>
+            createWp({ baseUrl: readSecret("WP_URL") }).getEntryStatus(id, {
+              username: readSecret("WP_USER"),
+              appPassword: readSecret("WP_APP_PASSWORD"),
+            }),
+          );
           if (back === "live") {
             list.push({ id: d.candidate_id, refused: `пост ${d.wp_post_id} уже вышел` });
             continue;

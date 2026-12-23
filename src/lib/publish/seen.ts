@@ -36,7 +36,10 @@ const ENTITIES: Record<string, string> = { lt: "<", gt: ">", quot: '"', nbsp: " 
 export function textPrint(html: string): string {
   const plain = (s: string) =>
     s
-      .replace(/&#(\d+);/g, (_m, n: string) => String.fromCodePoint(Number(n)))
+      .replace(/&#(\d+|x[\da-f]+);/gi, (m, n: string) => {
+        const code = Number(/^x/i.test(n) ? `0${n}` : n);
+        return code <= 0x10ffff ? String.fromCodePoint(code) : m;
+      })
       .replace(/&(lt|gt|quot|nbsp);/g, (_m, n: string) => ENTITIES[n])
       .replace(/&amp;/g, "&")
       .replace(/\s+/g, " ")
@@ -73,7 +76,6 @@ export function authorEdit(
 ): string | null {
   if (wpStatus === "future" && ["draft", "pending", "private"].includes(post.status))
     return `пост снят с расписания вручную (${post.status})`;
-  if (post.status === "trash") return "пост отправлен в корзину вручную";
   const edited = "пост изменён в WP вручную";
   const same = seen
     ? isOurs(post, seen)

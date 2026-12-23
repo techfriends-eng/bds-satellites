@@ -192,6 +192,7 @@ type DraftRef = {
   candidate_id: number;
   dir: string;
   wp_post_id: number | null;
+  wp_url?: string | null;
   wp_status?: string | null;
   wp_seen?: string | null;
 };
@@ -233,7 +234,7 @@ export async function rememberOld(
   const rows = db
     .prepare(
       `SELECT id, dir, wp_post_id, wp_status FROM drafts WHERE wp_seen IS NULL AND wp_post_id IS NOT NULL
-         AND wp_status IS NOT NULL AND wp_status NOT IN ('publish', 'trash', 'deleted')`,
+         AND wp_status IS NOT NULL AND wp_status NOT IN ('publish', 'deleted')`,
     )
     .all() as { id: number; dir: string; wp_post_id: number; wp_status: string }[];
   for (const r of rows) {
@@ -245,7 +246,7 @@ export async function rememberOld(
       const html = normalizeArticle(readFileSync(paths.html, "utf8"), leadTermsOf(meta));
       const post = await snapshot(r.wp_post_id);
       const mine = { title: titleOf(meta, slug), html: courseLinks(html, cfg, slug).html };
-      if (authorEdit(post, null, r.wp_status, mine)) continue;
+      if (post.status === "trash" || authorEdit(post, null, r.wp_status, mine)) continue;
       db.prepare("UPDATE drafts SET wp_seen = ? WHERE id = ?").run(fingerprint(post), r.id);
     } catch (err) {
       console.error(`отпечаток поста WP ${r.wp_post_id}: ${(err as Error).message.split("\n")[0]}`);
@@ -312,10 +313,13 @@ async function publishOnce(deps: PublishDeps, draft: DraftRef, slug: string): Pr
   let now: string | null = null;
   if (postId) {
     const post = await deps.snapshot(postId);
-    // Первая запись в пост из sat adopt заменяет старый текст, для этого его и привязали. Статус поста
-    // пишет сама публикация: он есть — запись уже была.
+    // Из корзины пост не выйдет, поэтому не обновляем его там и по --force.
+    if (post.status === "trash")
+      return { edited: "пост в корзине WP, вернуть тему: sat rework <id> --force" };
+    // Первая запись в пост из sat adopt заменяет старый текст, для этого его и привязали. Адрес поста
+    // пишет только публикация: он есть — запись уже была.
     const firstAdopted =
-      !draft.wp_seen && !draft.wp_status && adoptedPost(db, draft.candidate_id) === postId;
+      !draft.wp_seen && !draft.wp_url && adoptedPost(db, draft.candidate_id) === postId;
     const edited =
       deps.overwrite || firstAdopted
         ? null

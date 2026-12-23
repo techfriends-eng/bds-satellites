@@ -7,7 +7,7 @@ import { WpError, type WpClient } from "@techfriends-eng/toolkit/wp";
 import { parseSiteConfig } from "../config/site.ts";
 import { articleRow, createJournal, UPSERT } from "../journal/journal.ts";
 import { openState } from "../store/db.ts";
-import { fingerprint, pendingMark, type PostSnapshot } from "./seen.ts";
+import { fingerprint, pendingMark, textPrint, type PostSnapshot } from "./seen.ts";
 import { writeSeen } from "./relink.ts";
 import {
   gateNote,
@@ -671,7 +671,7 @@ test("пост без отпечатка (до этой версии): свой 
   assert.ok("edited" in (await s.go()));
   s.db.prepare("INSERT INTO adopted (candidate_id, wp_post_id, at) VALUES (5, 9300, 'x')").run();
   assert.ok("edited" in (await s.go()), "пост из adopt уже переписан: правки берегутся");
-  s.db.prepare("UPDATE drafts SET wp_status = NULL").run();
+  s.db.prepare("UPDATE drafts SET wp_url = NULL").run();
   assert.ok("id" in (await s.go()), "первая запись в пост из sat adopt");
   assert.equal(s.post.content, mine);
   s.post.content += "<p>автор</p>";
@@ -804,7 +804,15 @@ test("пост, отправленный автором в корзину, та�
   await s.go();
   s.post.status = "trash";
   s.writes.length = 0;
-  const res = await s.go();
-  assert.ok("edited" in res && res.edited.includes("в корзину"));
+  for (const force of [false, true]) {
+    const res = await s.go(force);
+    assert.ok("edited" in res && res.edited.includes("sat rework"));
+  }
   assert.deepEqual(s.writes, []);
+});
+
+test("сверка текста: сущности в любой записи равны, негодный номер не роняет такт", () => {
+  assert.equal(textPrint("<p>a &#x27;b&#39; &#8212;</p>"), textPrint("<p>a 'b' —</p>"));
+  assert.doesNotThrow(() => textPrint("<p>&#99999999;</p>"));
+  assert.notEqual(textPrint('<a href="https://a/">x</a>'), textPrint('<a href="https://b/">x</a>'));
 });
