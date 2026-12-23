@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 
@@ -7,7 +7,13 @@ import { dirname, join, normalize } from "node:path";
  * пример, затем по одному запускаются файлы с местом для вывода, и всегда — docker compose down -v.
  * Проект compose — sat-<site>-<id> (карточка стенда progon).
  */
-export type StepResult = { rc: number; out: string; seconds: number };
+export type StepResult = {
+  rc: number;
+  out: string;
+  seconds: number;
+  /** Группа процессов шага; в результат прогона не попадает. */
+  group?: number;
+};
 export type RunResults = Record<string, StepResult>;
 export type Exec = (
   cmd: string,
@@ -33,16 +39,33 @@ export const shellExec: Exec = (cmd, cwd, env, timeoutMs) => {
     maxBuffer: 32 * 1024 * 1024,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-  });
-  const timedOut = r.error && (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT";
+    // Своя группа: иначе таймаут убивает только bash, а запущенное из него живёт дальше и держит порты.
+    detached: true,
+  } as SpawnSyncOptionsWithStringEncoding);
+  const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
+  const timedOut = code === "ETIMEDOUT";
+  if (timedOut) killGroup(r.pid);
   const out =
-    (r.stdout ?? "").replace(ANSI, "") + (timedOut ? `\n[таймаут ${timeoutMs / 1000} с]` : "");
+    (r.stdout ?? "").replace(ANSI, "") +
+    (timedOut ? `\n[таймаут ${timeoutMs / 1000} с]` : "") +
+    (code === "ENOBUFS" ? "\n[вывод больше 32 МБ, прогон остановлен]" : "");
   return {
     rc: timedOut ? 124 : (r.status ?? 1),
     out,
     seconds: Math.round((Date.now() - started) / 100) / 10,
+    group: r.pid,
   };
 };
+
+/** Всё, что осталось от шага. Группы уже нет — нечего и делать. */
+function killGroup(pid: number | undefined): void {
+  if (!pid) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    // ESRCH: процессы завершились сами
+  }
+}
 
 /** pyRun — команда сайта для *.py с {file} (Spark: spark-submit в контейнере, Java на хосте нет). */
 export function commandFor(name: string, work: string, pyRun = ""): string {
@@ -57,6 +80,13 @@ export function commandFor(name: string, work: string, pyRun = ""): string {
 
 export function badNames(files: Map<string, string>): string[] {
   return [...files.keys()].filter((n) => !SAFE_NAME.test(n) || normalize(n).startsWith(".."));
+}
+
+/** Почему набор файлов нельзя запустить: нет run.sh или негодные имена. null — запускать можно. */
+export function runProblem(files: Map<string, string>): string | null {
+  const bad = badNames(files);
+  if (bad.length) return `плохие имена файлов: ${bad.join(", ")}`;
+  return files.has("run.sh") ? null : "нет блока run.sh";
 }
 
 const CLEANUP_IMAGE = "busybox:1.37.0";
@@ -99,6 +129,9 @@ export function standEnv(project: string, from: NodeJS.ProcessEnv = process.env)
   return { ...env, COMPOSE_PROJECT_NAME: project, KEEP: "1", PYTHONUNBUFFERED: "1" };
 }
 
+/** Имена, которые `docker compose` находит сам: стенд с любым из них надо остановить. */
+const COMPOSE_FILES = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"];
+
 export function runStand(
   work: string,
   project: string,
@@ -115,20 +148,31 @@ export function runStand(
   }
   const env = standEnv(project);
   const results: RunResults = {};
+  const groups: (number | undefined)[] = [];
   try {
     for (const name of ["run.sh", ...outputs.filter((n) => n !== "run.sh")]) {
-      results[name] = exec(
+      const { group, ...result } = exec(
         commandFor(name, work, pyRun),
         work,
         env,
         TIMEOUT_MS[name] ?? DEFAULT_TIMEOUT_MS,
       );
+      groups.push(group);
+      results[name] = result;
       if (name === "run.sh" && results[name].rc !== 0) break; // без стенда задания не имеют смысла
     }
   } finally {
-    if (files.has("compose.yaml")) {
-      results._down = exec("docker compose down -v --remove-orphans", work, env, 120_000);
+    if (COMPOSE_FILES.some((f) => files.has(f))) {
+      const { group: _, ...down } = exec(
+        "docker compose down -v --remove-orphans",
+        work,
+        env,
+        120_000,
+      );
+      results._down = down;
     }
+    // Фоновый процесс run.sh нужен следующим файлам, поэтому остаток снимается в самом конце.
+    groups.forEach(killGroup);
   }
   return results;
 }

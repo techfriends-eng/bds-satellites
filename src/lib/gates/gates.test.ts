@@ -580,3 +580,81 @@ test("черновик без run.sh с выбранным потолком пр
   assert.equal(st.status, "rejected");
   assert.equal((journal.stats.dropped as unknown[]).length, 1);
 });
+
+/** Тема без run.sh, как её видит такт: стенд запускать нечего, проверки не пройдены. */
+async function withoutRunSh(answer: string) {
+  const html = `<p>a</p>\n${pre("python", "# demo.py\nprint(1)")}\n<p>b</p>`;
+  const { db, dir } = setup(html);
+  const draft = { candidate_id: 5, dir };
+  const asked: string[] = [];
+  const d = deps(db, {});
+  d.exec = () => ({ rc: 0, out: "stand ok", seconds: 1 });
+  d.llm.ask = async (stage, _system, user) => {
+    asked.push(`${stage} ${String(user).includes("нет блока run.sh")}`);
+    db.prepare(
+      "INSERT INTO llm_calls (at, stage, model, candidate_id) VALUES ('x', ?, 'm', 5)",
+    ).run(stage);
+    return stage === "revise" ? answer : '{"issues": []}';
+  };
+  await checkDraft(d, draft, "s1");
+  const report = await gate(d, draft, "s1");
+  assert.equal(report.checks.code_ran.detail, "нет блока run.sh");
+  return { db, dir, d, draft, asked };
+}
+
+test("тема без run.sh: правка добавляет его, код идёт на стенд", async () => {
+  const add = `=====FIND ARTICLE=====\n<p>b</p>\n=====REPLACE=====\n${pre("bash", "# run.sh\npython demo.py")}\n${pre("generic", "[[output run.sh]]")}\n<p>b</p>\n`;
+  const { dir, d, draft, asked } = await withoutRunSh(add);
+  await finish(d, draft, "s1");
+  assert.equal(asked[0], "revise true", "модель видит, чего не хватает");
+  const run = JSON.parse(readFileSync(join(dir, ".work", "run.json"), "utf8")) as { ok: boolean };
+  assert.equal(run.ok, true);
+  assert.match(
+    readFileSync(join(dir, "s1.html"), "utf8"),
+    /<!-- output run.sh -->\n<pre[^>]*>stand ok/,
+  );
+});
+
+test("тема без run.sh: правка без него не принимается, счётчик растёт, тема снимается", async () => {
+  const { db, dir, d, draft, asked } = await withoutRunSh(
+    "=====FIND ARTICLE=====\n<p>b</p>\n=====REPLACE=====\n<p>c</p>\n",
+  );
+  const before = readFileSync(join(dir, "s1.html"), "utf8");
+  const journal = { stats: {} as Record<string, unknown> };
+  for (let tick = 0; tick < 10; tick++) {
+    sweepExhausted({ db, cfg, ids: [], journal });
+    const { status } = db.prepare("SELECT status FROM candidates WHERE id = 5").get() as {
+      status: string;
+    };
+    if (status === "rejected") break;
+    await assert.rejects(finish(d, draft, "s1"), /правка не принята.*нет блока run\.sh/);
+  }
+  assert.equal((journal.stats.dropped as unknown[]).length, 1);
+  assert.ok(asked.length <= cfg.gates.maxRevisionsTotal + 1);
+  assert.equal(readFileSync(join(dir, "s1.html"), "utf8"), before);
+});
+
+test("правка, которая добавляет run.sh, не вправе потерять остальной код", async () => {
+  const swap = `=====FIND ARTICLE=====\n${pre("python", "# demo.py\nprint(1)")}\n=====REPLACE=====\n${pre("bash", "# run.sh\necho 1")}\n`;
+  const { d, draft } = await withoutRunSh(swap);
+  await assert.rejects(reviseOnce(d, draft, "s1"), /пропали demo\.py/);
+});
+
+test("ссылки: адрес с & запрашивается настоящим, таймаут не считается мёртвой ссылкой", async () => {
+  const html = '<a href="https://src/a">и</a><a href="https://x/?a=1&amp;b=2">x</a>';
+  const seen: string[] = [];
+  const timeout = Object.assign(new Error("timed out"), { name: "TimeoutError" });
+  const slow = await links(html, "https://src/a", "kafka-school.ru", async (u) => {
+    seen.push(u);
+    if (u.includes("x/")) throw timeout;
+    return 200;
+  });
+  assert.deepEqual(seen, ["https://src/a", "https://x/?a=1&b=2", "https://x/?a=1&b=2"]);
+  assert.equal(slow.ok, true);
+  assert.match(slow.detail, /не провал.*timed out/);
+  const gone = await links(html, "https://src/a", "kafka-school.ru", async (u) => {
+    if (u.includes("x/")) throw new TypeError("fetch failed", { cause: { code: "ENOTFOUND" } });
+    return 200;
+  });
+  assert.equal(gone.ok, false, "домена нет — ссылка мёртвая");
+});

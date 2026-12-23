@@ -227,9 +227,15 @@ export function leadTerms(html: string, terms: string[]): string {
  * кнопки решений, имена в code, таблицы.
  */
 export function normalizeArticle(html: string, terms: string[] = []): string {
+  // Точки переноса снимаем первыми: имя, разрезанное `<wbr>`, codeIdents принимал за несколько имён, и
+  // повторный вызов портил ячейку (`config/max_poll_records` → `max_`, `poll_` в отдельных `<code>`).
+  const whole = html
+    .split(/(<pre[\s\S]*?<\/pre>)/)
+    .map((part, i) => (i % 2 ? part : part.replace(/<wbr>/g, "")))
+    .join("");
   return headingGaps(
     unwrapBlocks(
-      refsSection(bodyColons(tableLayout(codeIdents(solutionButtons(leadTerms(html, terms)))))),
+      refsSection(bodyColons(tableLayout(codeIdents(solutionButtons(leadTerms(whole, terms)))))),
     ),
   );
 }

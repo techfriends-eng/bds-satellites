@@ -186,3 +186,60 @@ test("runOnce: run.sh не запускает файлы со своим мес�
   assert.ok(!r.body.includes("/work/consumer.py"));
   assert.equal(runOnce("echo x", ["run.sh"]).removed.length, 0);
 });
+
+/** Жив ли процесс; зомби, которого ещё не прибрал init, считается завершённым. */
+function alive(pid: number): boolean {
+  try {
+    return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+/** SIGKILL доставляется не мгновенно: ждём завершения, но недолго. */
+async function gone(pid: number): Promise<boolean> {
+  assert.ok(pid > 0);
+  for (let i = 0; i < 100 && alive(pid); i++) await new Promise((r) => setTimeout(r, 20));
+  return !alive(pid);
+}
+
+test("раннер: фоновый процесс статьи живёт до конца прогона и не переживает его", async () => {
+  const work = mkdtempSync(join(tmpdir(), "bg-"));
+  const res = runStand(
+    work,
+    "sat-t",
+    new Map([
+      ["run.sh", "# run.sh\nsleep 60 >/dev/null 2>&1 &\necho $!\n"],
+      ["next.sh", "# next.sh\npgrep -x sleep >/dev/null && echo есть\n"],
+    ]),
+    ["next.sh"],
+  );
+  assert.equal(res["next.sh"].out.trim(), "есть");
+  assert.ok(await gone(Number(res["run.sh"].out.trim())));
+  assert.equal("group" in res["run.sh"], false);
+});
+
+test("раннер: таймаут снимает и то, что запустил скрипт", async () => {
+  const r = shellExec("bash -c 'sleep 60 & echo $!; wait'", tmpdir(), process.env, 500);
+  assert.equal(r.rc, 124);
+  assert.ok(await gone(Number(r.out.split("\n")[0])));
+});
+
+test("раннер: compose под любым именем останавливается", () => {
+  for (const name of ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"]) {
+    const cmds: string[] = [];
+    const exec: Exec = (cmd) => {
+      cmds.push(cmd);
+      return { rc: 0, out: "", seconds: 0 };
+    };
+    const files = new Map([
+      ["run.sh", "# run.sh\n"],
+      [name, `# ${name}\n`],
+    ]);
+    runStand(mkdtempSync(join(tmpdir(), "down-")), "sat-t", files, [], exec);
+    assert.ok(
+      cmds.some((c) => c.startsWith("docker compose down")),
+      name,
+    );
+  }
+});

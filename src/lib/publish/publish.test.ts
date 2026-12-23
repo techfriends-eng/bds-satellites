@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -7,16 +7,39 @@ import { WpError, type WpClient } from "@techfriends-eng/toolkit/wp";
 import { parseSiteConfig } from "../config/site.ts";
 import { articleRow, createJournal, UPSERT } from "../journal/journal.ts";
 import { openState } from "../store/db.ts";
+import { fingerprint, pendingMark, textPrint, type PostSnapshot } from "./seen.ts";
+import { writeSeen } from "./relink.ts";
 import {
   gateNote,
   markedDraft,
   postGone,
+  postSnapshot,
+  rememberOld,
   publishDraft,
   seoOf,
   trashPost,
   unschedulePost,
   yoastMeta,
 } from "./wp.ts";
+
+/** Пост в памяти: что записали, то и прочли. Поля можно поменять «руками автора». */
+function memoryPost() {
+  const post: PostSnapshot = {
+    status: "draft",
+    title: "",
+    content: "",
+    featuredMedia: 0,
+    tags: [],
+    seo: [],
+  };
+  return { post, snapshot: async () => ({ ...post }) };
+}
+/** Запись без сверки правок: тест о другом, пост всегда такой, каким его оставил конвейер. */
+const untouched = {
+  overwrite: true,
+  snapshot: memoryPost().snapshot,
+  findLost: async () => null,
+};
 
 const cfg = parseSiteConfig(
   "site: {id: kafka, domain: kafka-school.ru}\nbrand: {primary: '#2F6F73', accent: '#A9CBD4', background: '#F4F8F9', text: '#232C3D'}\nselect: {keywords: [kafka]}\npublish: {categories: [127]}\n",
@@ -59,7 +82,7 @@ test("провал стиля: ни картинок, ни нового пост
       wp,
       creds: { username: "u", appPassword: "p" },
       styleFailures: () => ["Длинное тире: 2 шт"],
-      findLost: async () => null,
+      ...untouched,
     },
     draft,
     "s1",
@@ -128,16 +151,8 @@ test("публикация: картинки в медиатеку, превью
   } as unknown as WpClient;
   const creds = { username: "u", appPassword: "p" };
   const draft = () => db.prepare("SELECT * FROM drafts WHERE id = 1").get() as never;
-  await publishDraft(
-    { db, cfg, wp, creds, styleFailures: () => [], findLost: async () => null },
-    draft(),
-    "s1",
-  );
-  await publishDraft(
-    { db, cfg, wp, creds, styleFailures: () => [], findLost: async () => null },
-    draft(),
-    "s1",
-  );
+  await publishDraft({ db, cfg, wp, creds, styleFailures: () => [], ...untouched }, draft(), "s1");
+  await publishDraft({ db, cfg, wp, creds, styleFailures: () => [], ...untouched }, draft(), "s1");
   assert.deepEqual(calls, [
     "media s1_scheme1.jpg",
     "media s1_preview.jpg",
@@ -229,21 +244,13 @@ test("публикация: метки из Keywords; seoMeta без mu-плаг
   } as unknown as WpClient;
   const creds = { username: "u", appPassword: "p" };
   const draft = () => db.prepare("SELECT * FROM drafts WHERE id = 1").get() as never;
-  await publishDraft(
-    { db, cfg, wp, creds, styleFailures: () => [], findLost: async () => null },
-    draft(),
-    "s1",
-  );
+  await publishDraft({ db, cfg, wp, creds, styleFailures: () => [], ...untouched }, draft(), "s1");
   assert.deepEqual(seen[0].tags, [40, 41, 42]);
   assert.equal(seen[0].meta, undefined);
 
   const on = { ...cfg, publish: { ...cfg.publish, seoMeta: true } };
   await assert.rejects(
-    publishDraft(
-      { db, cfg: on, wp, creds, styleFailures: () => [], findLost: async () => null },
-      draft(),
-      "s1",
-    ),
+    publishDraft({ db, cfg: on, wp, creds, styleFailures: () => [], ...untouched }, draft(), "s1"),
     /нет mu-плагина bds-rest-seo-meta/,
   );
   assert.equal(seen.length, 1, "без плагина запись не обновлялась");
@@ -254,7 +261,7 @@ test("публикация: метки из Keywords; seoMeta без mu-плаг
     "_yoast_wpseo_primary_category",
   ];
   await publishDraft(
-    { db, cfg: on, wp, creds, styleFailures: () => [], findLost: async () => null },
+    { db, cfg: on, wp, creds, styleFailures: () => [], ...untouched },
     draft(),
     "s1",
   );
@@ -292,7 +299,7 @@ test("провал проверок: в WP ничего не уходит, ни 
         wp,
         creds: { username: "u", appPassword: "p" },
         styleFailures: () => [],
-        findLost: async () => null,
+        ...untouched,
       },
       draft,
       "s1",
@@ -328,7 +335,7 @@ test("пост удалён в WP вручную: тема снята, пост 
         wp,
         creds: { username: "u", appPassword: "p" },
         styleFailures: () => [],
-        findLost: async () => null,
+        ...untouched,
       },
       draft,
       "s1",
@@ -393,16 +400,7 @@ test("расписание: прошедший проверки черновик
     JSON.stringify({ ok: false, checks: {}, review: [] }),
   );
   const busy = { dates: null as string[] | null };
-  const deps = {
-    db,
-    cfg: on,
-    wp,
-    creds,
-    styleFailures: () => [],
-    findLost: async () => null,
-    busy,
-    now,
-  };
+  const deps = { db, cfg: on, wp, creds, styleFailures: () => [], ...untouched, busy, now };
   assert.ok("held" in (await publishDraft(deps, draft(), "s1")));
   assert.deepEqual(calls, []);
 
@@ -495,6 +493,7 @@ test("сбой расписания и потерянный ответ WP не �
         wp,
         creds: { username: "u", appPassword: "p" },
         styleFailures: () => [],
+        ...untouched,
         findLost: async () => (posts[0] ? view(posts[0]) : null),
       },
       db.prepare("SELECT * FROM drafts WHERE id = 1").get() as never,
@@ -540,4 +539,315 @@ test("потерянный черновик ищется по пометке т�
   assert.equal(await markedDraft("https://k", creds, 6, doFetch), null);
   const down = (async () => new Response("no", { status: 503 })) as unknown as typeof fetch;
   await assert.rejects(markedDraft("https://k", creds, 5, down), WpError);
+});
+
+/** Сайт в памяти с одним постом: запись меняет пост, `fail` теряет ответ WP после записи. */
+function site(post: PostSnapshot) {
+  const writes: string[] = [];
+  const state = { fail: false, kses: false };
+  const view = () => ({ id: 9300, link: "L", slug: "s1", status: post.status });
+  const put = (i: { title?: string; contentHtml: string; featuredMedia?: number }) => {
+    // KSES у роли без unfiltered_html: `<wbr>` вырезается, голый «>» становится сущностью.
+    post.content = state.kses
+      ? i.contentHtml.replace(/<wbr>/g, "").replace(/ > /g, " &gt; ")
+      : i.contentHtml;
+    if (i.title) post.title = i.title;
+    if (i.featuredMedia) post.featuredMedia = i.featuredMedia;
+  };
+  const wp = {
+    uploadMedia: async (i: { filename: string }) => {
+      writes.push("media");
+      return { id: 101, sourceUrl: `https://k/${i.filename}` };
+    },
+    createEntry: async (i: never) => {
+      writes.push("create");
+      put(i);
+      if (state.fail) throw new Error("таймаут ответа");
+      return view();
+    },
+    updateEntry: async (_id: number, i: never) => {
+      writes.push("update");
+      put(i);
+      if (state.fail) throw new Error("таймаут ответа");
+      return view();
+    },
+    entryDates: async () => [],
+    publishEntry: async () => {
+      writes.push("schedule");
+      post.status = "future";
+      return view();
+    },
+  } as unknown as WpClient;
+  const findLost = async () => (writes.includes("create") ? view() : null);
+  return { wp, writes, state, findLost };
+}
+
+function editing(status: "draft" | "future") {
+  const { db, dir } = setup();
+  const { post, snapshot } = memoryPost();
+  const { wp, writes, state, findLost } = site(post);
+  const on = { ...cfg, publish: { ...cfg.publish, status, lane: 0 } };
+  const go = (overwrite = false) =>
+    publishDraft(
+      {
+        db,
+        cfg: on,
+        wp,
+        creds: { username: "u", appPassword: "p" },
+        styleFailures: () => [],
+        snapshot,
+        findLost,
+        overwrite,
+      },
+      db.prepare("SELECT * FROM drafts WHERE id = 1").get() as never,
+      "s1",
+    );
+  return { db, dir, post, snapshot, writes, state, go };
+}
+
+test("правки автора в черновике и в расписании следующий такт не затирает", async () => {
+  for (const status of ["draft", "future"] as const) {
+    for (const edit of [
+      (p: PostSnapshot) => void (p.content += "<p>абзац автора</p>"),
+      (p: PostSnapshot) => void (p.title = "Заголовок автора"),
+      (p: PostSnapshot) => void (p.featuredMedia = 555),
+      (p: PostSnapshot) => void (p.tags = [7]),
+      (p: PostSnapshot) => void (p.seo = ["SEO автора"]),
+    ]) {
+      const s = editing(status);
+      await s.go();
+      assert.equal(s.post.status, status);
+      assert.ok("id" in (await s.go()), "без правок пост обновляется как раньше");
+      const mine = structuredClone(s.post);
+      edit(s.post);
+      const edited = structuredClone(s.post);
+      s.writes.length = 0;
+      for (let tick = 0; tick < 2; tick++) {
+        const res = await s.go();
+        assert.ok("edited" in res && res.edited.includes("изменён в WP вручную"));
+      }
+      assert.deepEqual(s.post, edited);
+      assert.deepEqual(s.writes, []);
+      assert.ok("id" in (await s.go(true)), "publish --force возвращает версию конвейера");
+      assert.equal(s.post.content, mine.content);
+    }
+  }
+});
+
+test("пост, снятый автором с расписания, обратно в расписание не встаёт", async () => {
+  const s = editing("future");
+  await s.go();
+  s.post.status = "draft";
+  s.writes.length = 0;
+  const res = await s.go();
+  assert.ok("edited" in res && res.edited.includes("снят с расписания"));
+  assert.deepEqual(s.writes, []);
+});
+
+test("потерянный ответ WP не выглядит правкой автора, а правка после него видна", async () => {
+  const s = editing("draft");
+  await s.go();
+  // Переделка дала новый текст, запись дошла, ответ потерялся.
+  writeFileSync(join(s.dir, "s1.html"), "<p>Новый текст</p>\n");
+  s.state.fail = true;
+  await assert.rejects(s.go(), /таймаут/);
+  s.state.fail = false;
+  const landed = structuredClone(s.post);
+  assert.ok("id" in (await s.go()));
+  s.state.fail = true;
+  await assert.rejects(s.go(), /таймаут/);
+  s.state.fail = false;
+  assert.deepEqual(s.post, landed);
+  s.post.content += "<p>автор</p>";
+  assert.ok("edited" in (await s.go()));
+});
+
+test("пост без отпечатка (до этой версии): свой текст узнаётся, чужой не трогается, adopt заменяет", async () => {
+  const s = editing("draft");
+  await s.go();
+  const forget = () => s.db.prepare("UPDATE drafts SET wp_seen = NULL").run();
+  forget();
+  assert.ok("id" in (await s.go()));
+  forget();
+  const mine = s.post.content;
+  s.post.content += "<p>автор</p>";
+  assert.ok("edited" in (await s.go()));
+  s.db.prepare("INSERT INTO adopted (candidate_id, wp_post_id, at) VALUES (5, 9300, 'x')").run();
+  assert.ok("edited" in (await s.go()), "пост из adopt уже переписан: правки берегутся");
+  s.db.prepare("UPDATE drafts SET wp_url = NULL").run();
+  assert.ok("id" in (await s.go()), "первая запись в пост из sat adopt");
+  assert.equal(s.post.content, mine);
+  s.post.content += "<p>автор</p>";
+  assert.ok("edited" in (await s.go()), "дальше правки берегутся и там");
+});
+
+test("relink не выдаёт свои ссылки за правку автора и не прячет настоящую", async () => {
+  const s = editing("draft");
+  await s.go();
+  const write = (html: string) =>
+    writeSeen(s.db, s.snapshot, async () => void (s.post.content = html), 9300, html);
+  await write(`${s.post.content}<p>ссылка</p>`);
+  const seen = () =>
+    (s.db.prepare("SELECT wp_seen AS v FROM drafts WHERE id = 1").get() as { v: string }).v;
+  assert.equal(seen(), fingerprint(s.post));
+  s.post.content += "<p>автор</p>";
+  const old = seen();
+  await write(`${s.post.content}<p>ещё ссылка</p>`);
+  assert.equal(seen(), old);
+  assert.ok("edited" in (await s.go()));
+});
+
+test("снимок поста: context=edit; ответ без raw — ошибка, а не «правок нет»", async () => {
+  const urls: string[] = [];
+  const answer = (body: unknown) =>
+    (async (url: string | URL | Request, init?: RequestInit) => {
+      urls.push(`${init?.method} ${String(url)}`);
+      return new Response(JSON.stringify(body), { status: 200 });
+    }) as typeof fetch;
+  const creds = { username: "u", appPassword: "p" };
+  const snap = await postSnapshot(
+    "https://k/",
+    creds,
+    7,
+    answer({
+      status: "draft",
+      title: { raw: "T" },
+      content: { raw: "C" },
+      featured_media: 3,
+      tags: [2, 1],
+      meta: { _yoast_wpseo_title: "S" },
+    }),
+  );
+  assert.deepEqual(urls, ["GET https://k/wp-json/wp/v2/posts/7?context=edit"]);
+  assert.deepEqual(snap, {
+    status: "draft",
+    title: "T",
+    content: "C",
+    featuredMedia: 3,
+    tags: [2, 1],
+    seo: ["S", "", ""],
+  });
+  await assert.rejects(
+    postSnapshot("https://k", creds, 7, answer({ status: "draft", content: { rendered: "C" } })),
+    /нет content.raw/,
+  );
+});
+
+test("схемы нет — запись ждёт черновиком, с готовой схемой встаёт в расписание", async () => {
+  const s = editing("future");
+  rmSync(join(s.dir, "s1_scheme1.jpg"));
+  await s.go();
+  assert.equal(s.post.status, "draft");
+  assert.ok(!s.writes.includes("schedule"));
+  writeFileSync(join(s.dir, "s1_scheme1.jpg"), "jpg");
+  await s.go();
+  assert.equal(s.post.status, "future");
+  assert.ok(!s.post.content.includes("TODO_IMAGE"));
+});
+
+const LONG =
+  "<p>если a > b</p>\n<table>\n<tr><td>spark.sql.autoBroadcastJoinThreshold</td></tr>\n</table>\n";
+
+test("KSES не выглядит правкой автора: сбой снимка, потерянный ответ, пост без отпечатка", async () => {
+  const start = () => {
+    const s = editing("future");
+    writeFileSync(join(s.dir, "s1.html"), LONG);
+    s.state.kses = true;
+    return s;
+  };
+  // Ответ на создание потерялся: черновик найден и встаёт в расписание.
+  const lost = start();
+  lost.state.fail = true;
+  await assert.rejects(lost.go(), /таймаут/);
+  lost.state.fail = false;
+  await lost.go();
+  assert.equal(lost.post.status, "future");
+  assert.equal(lost.writes.filter((w) => w === "create").length, 1);
+  // Снимок после записи не снялся: в базе осталась отметка «запись начата».
+  const mark = (s: typeof lost, v: string | null) =>
+    s.db.prepare("UPDATE drafts SET wp_seen = ?").run(v);
+  mark(lost, pendingMark(null, readFileSync(join(lost.dir, "s1.html"), "utf8")));
+  assert.ok("id" in (await lost.go()));
+  // Пост записан до появления отпечатка.
+  mark(lost, null);
+  assert.ok("id" in (await lost.go()));
+  // Настоящая правка видна и здесь, в том числе только адреса ссылки.
+  mark(lost, null);
+  lost.post.content = lost.post.content.replace("если", "когда");
+  assert.ok("edited" in (await lost.go()));
+});
+
+test("пост без отпечатка: снимок до переделки, правка автора остаётся правкой", async () => {
+  const s = editing("draft");
+  await s.go();
+  s.db.prepare("UPDATE drafts SET wp_seen = NULL").run();
+  await rememberOld(s.db, cfg, s.snapshot);
+  writeFileSync(join(s.dir, "s1.html"), "<p>Переделанный текст</p>\n");
+  assert.ok("id" in (await s.go()), "переделка доходит до WP");
+  assert.match(s.post.content, /Переделанный/);
+  s.db.prepare("UPDATE drafts SET wp_seen = NULL").run();
+  s.post.content += '<p><a href="https://a/">автор</a></p>';
+  await rememberOld(s.db, cfg, s.snapshot);
+  assert.ok("edited" in (await s.go()));
+});
+
+test("старый пост без отпечатка: сбой WP перед переделкой не выдаёт её за правку автора", async () => {
+  const down = async () => {
+    throw new Error("таймаут");
+  };
+  const reworked = async (author: (post: PostSnapshot) => void) => {
+    const s = editing("draft");
+    await s.go();
+    s.db.prepare("UPDATE drafts SET wp_seen = NULL").run();
+    author(s.post);
+    await rememberOld(s.db, cfg, down);
+    writeFileSync(join(s.dir, "s1.html"), "<p>Переделанный текст</p>\n");
+    await rememberOld(s.db, cfg, s.snapshot);
+    return { s, res: await s.go() };
+  };
+  const clean = await reworked(() => {});
+  assert.ok("id" in clean.res, "переделка доходит до WP");
+  assert.match(clean.s.post.content, /Переделанный/);
+  const text = await reworked((p) => (p.content += "<p>от автора</p>"));
+  assert.ok("edited" in text.res);
+  const title = await reworked((p) => (p.title = "Заголовок автора"));
+  assert.ok("edited" in title.res);
+});
+
+test("пост из sat adopt до первой записи отметку не получает", async () => {
+  const s = editing("draft");
+  await s.go();
+  s.db.prepare("UPDATE drafts SET wp_seen = NULL, wp_url = NULL").run();
+  await rememberOld(s.db, cfg, s.snapshot);
+  const row = s.db.prepare("SELECT wp_seen FROM drafts").get() as { wp_seen: string | null };
+  assert.equal(row.wp_seen, null);
+});
+
+test("пост в расписании не получает заглушку вместо схемы", async () => {
+  const s = editing("future");
+  await s.go();
+  const good = s.post.content;
+  rmSync(join(s.dir, "s1_scheme1.jpg"));
+  writeFileSync(join(s.dir, ".work", "media.json"), "{}");
+  const res = await s.go();
+  assert.ok("held" in res && res.held.includes("схема не нарисована"));
+  assert.equal(s.post.content, good);
+});
+
+test("пост, отправленный автором в корзину, такт не обновляет", async () => {
+  const s = editing("future");
+  await s.go();
+  s.post.status = "trash";
+  s.writes.length = 0;
+  for (const force of [false, true]) {
+    const res = await s.go(force);
+    assert.ok("edited" in res && res.edited.includes("sat rework"));
+  }
+  assert.deepEqual(s.writes, []);
+});
+
+test("сверка текста: сущности в любой записи равны, негодный номер не роняет такт", () => {
+  assert.equal(textPrint("<p>a &#x27;b&#39; &#8212;</p>"), textPrint("<p>a 'b' —</p>"));
+  assert.doesNotThrow(() => textPrint("<p>&#99999999;</p>"));
+  assert.notEqual(textPrint('<a href="https://a/">x</a>'), textPrint('<a href="https://b/">x</a>'));
 });

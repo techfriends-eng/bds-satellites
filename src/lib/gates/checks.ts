@@ -93,9 +93,17 @@ export function images(files: Map<string, string>, cfg: SiteConfig): Check {
 
 export type Head = (url: string) => Promise<number>;
 
-/** Исходник есть в статье, внешние ссылки живые. */
 // Medium и Cloudflare отвечают роботу 401/403/429 на живую страницу: это не мёртвая ссылка.
 const BOT_BLOCK = new Set([401, 403, 429]);
+
+/** Сбой связи, а не мёртвый адрес: таймаут, обрыв, временный отказ DNS. Несуществующий домен сюда не входит. */
+function transient(err: unknown): boolean {
+  const e = err as Error & { code?: string; cause?: { code?: string } };
+  return (
+    e.name === "TimeoutError" ||
+    /^(ETIMEDOUT|ECONNRESET|EAI_AGAIN|EPIPE|UND_ERR_\w+)$/.test(e.cause?.code ?? e.code ?? "")
+  );
+}
 
 /** Исходник из RSS приходит с utm_* (Хабр) и хвостовыми слэшами; в статье ссылка обычно чистая. */
 export function sourceLinked(html: string, sourceUrl: string): boolean {
@@ -145,6 +153,7 @@ export function sourceNumbers(html: string, source: string, known: string): stri
   return [...mine].filter((n) => theirs.has(n) && !ours.has(n)).sort();
 }
 
+/** Исходник есть в статье, внешние ссылки живые. */
 export async function links(
   html: string,
   sourceUrl: string,
@@ -167,15 +176,21 @@ export async function links(
   }
   const urls = [...new Set([...html.matchAll(/href="(https?:\/\/[^"]+)"/g)].map((m) => m[1]))];
   for (const u of urls.filter((x) => !x.includes(domain))) {
+    // В HTML «&» записан сущностью, запрос нужен по настоящему адресу.
+    const url = u.replace(/&(?:amp|#0?38);/g, "&");
     try {
-      let status = await head(u);
-      // 5xx — сбой сервера, а не мёртвая ссылка (GitHub blob отдаёт 503 под нагрузкой): повтор,
+      // 5xx и сбой связи — не мёртвая ссылка (GitHub blob отдаёт 503 под нагрузкой): повтор,
       // потом только пометка в detail.
-      if (status >= 500) status = await head(u);
+      let status = await head(url).catch((err: unknown) => {
+        if (transient(err)) return 599;
+        throw err;
+      });
+      if (status >= 500) status = await head(url);
       if (status >= 500) busy.push(`${u} → ${status}`);
       else if (status >= 400 && !BOT_BLOCK.has(status)) problems.push(`${u} → ${status}`);
     } catch (err) {
-      problems.push(`${u} → ${(err as Error).message.split("\n")[0].slice(0, 60)}`);
+      const list = transient(err) ? busy : problems;
+      list.push(`${u} → ${(err as Error).message.split("\n")[0].slice(0, 60)}`);
     }
   }
   return {

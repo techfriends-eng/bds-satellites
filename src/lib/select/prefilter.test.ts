@@ -5,7 +5,7 @@ import { externalLinks, markBds, syncBds } from "../dedup/bds.ts";
 import { urlHash } from "../dedup/keys.ts";
 import { markRadar } from "../dedup/radar.ts";
 import { openState } from "../store/db.ts";
-import { prefilter } from "./prefilter.ts";
+import { prefilter, skipReason } from "./prefilter.ts";
 
 const cfg = parseSiteConfig(`
 site: {id: kafka, domain: kafka-school.ru}\nbrand: {primary: '#2F6F73', accent: '#A9CBD4', background: '#F4F8F9', text: '#232C3D'}
@@ -172,4 +172,12 @@ test("сбой сверки BDS посреди страницы не остав�
   );
   db.exec("BEGIN"); // при незакрытой транзакции здесь ошибка
   db.exec("COMMIT");
+});
+
+test("пререлиз в записи PEP 440 отсеивается, выпуск остаётся", () => {
+  const why = (title: string) =>
+    skipReason({ kind: "release", title } as never, cfg, () => true, "");
+  for (const t of ["pandas 3.0.0rc1", "v2.1.0b2", "3.15.0a3", "2.1.0.dev4", "4.1.0-rc1"])
+    assert.equal(why(t), "prerelease", t);
+  for (const t of ["pandas 3.0.0", "v2.1.0", "4.3.2"]) assert.equal(why(t), null, t);
 });

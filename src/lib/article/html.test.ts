@@ -310,3 +310,11 @@ test("headingGaps: &nbsp; вплотную перед h2/h3, повтор ста
   );
   assert.equal(headingGaps(out), out);
 });
+
+test("normalizeArticle: длинный путь в таблице при повторе не режется на куски code", () => {
+  const html =
+    "<table>\n<tr><td>config/max_poll_records_count</td><td>x</td></tr>\n</table>\n<p>лид</p>";
+  const once = normalizeArticle(html);
+  assert.ok(once.includes("max_<wbr>poll_"));
+  assert.equal(normalizeArticle(once), once);
+});

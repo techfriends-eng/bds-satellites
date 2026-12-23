@@ -16,13 +16,15 @@ export type GetJson = (url: string) => Promise<{ body: unknown; totalPages: numb
 export function externalLinks(html: string, ownHost: string): string[] {
   const out = new Set<string>();
   for (const m of html.matchAll(HREF)) {
+    // В HTML «&» записан сущностью: без замены адрес с двумя параметрами не совпадал с кандидатом.
+    const url = m[1].replace(/&(?:amp|#0?38);/g, "&");
     let host: string;
     try {
-      host = new URL(m[1]).hostname.toLowerCase().replace(/^www\./, "");
+      host = new URL(url).hostname.toLowerCase().replace(/^www\./, "");
     } catch {
       continue;
     }
-    if (host && host !== ownHost) out.add(m[1]);
+    if (host && host !== ownHost) out.add(url);
   }
   return [...out];
 }

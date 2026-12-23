@@ -59,6 +59,8 @@ const MIGRATIONS: string[] = [
    )`,
   // Потолок недели считает только расход прогонов по таймеру (run, tick); команды автора — нет.
   "ALTER TABLE llm_calls ADD COLUMN command TEXT",
+  // Отпечаток поста WP после последней записи конвейера: по нему видны правки автора (publish/seen.ts).
+  "ALTER TABLE drafts ADD COLUMN wp_seen TEXT",
 ];
 
 export type Db = DatabaseSync;

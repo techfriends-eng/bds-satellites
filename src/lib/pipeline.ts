@@ -40,8 +40,16 @@ import {
   TIMER_COMMANDS,
   weekSpent,
 } from "./llm/client.ts";
-import { markedDraft, postGone, publishDraft, trashPost, unschedulePost } from "./publish/wp.ts";
-import { relink } from "./publish/relink.ts";
+import {
+  markedDraft,
+  postGone,
+  postSnapshot,
+  publishDraft,
+  rememberOld,
+  trashPost,
+  unschedulePost,
+} from "./publish/wp.ts";
+import { relink, writeSeen } from "./publish/relink.ts";
 import { manualPath, mediumFeedUrl } from "./research/source.ts";
 import { pick, score } from "./select/rank.ts";
 import { prefilter } from "./select/prefilter.ts";
@@ -160,6 +168,8 @@ type Ctx = {
   ids?: number[];
   /** `--force`: ручная доработка темы с выбранным потолком правок. Ставит только автор. */
   force?: boolean;
+  /** `sat publish <id> --force`: заменить правки автора в WP версией конвейера. */
+  overwrite?: boolean;
   /** Превью, что не вышло в этом прогоне: второй проход visuals за него не платит. */
   previewFailed: Set<number>;
   stateDir: string;
@@ -234,6 +244,7 @@ function drafts(db: Db, statuses: string[], ids?: number[]) {
     dir: string;
     wp_post_id: number | null;
     wp_status: string | null;
+    wp_seen: string | null;
     status: string;
   }[];
   return ids?.length ? rows.filter((r) => ids.includes(r.candidate_id)) : rows;
@@ -341,19 +352,39 @@ function deleteDenied(err: unknown): boolean {
 }
 
 /**
- * `sat rework <id> --force` возвращает тему: пост, удалённый в WP (`deleted`), к ней больше не
- * привязан, и публикация создаёт новый. Без этого правка проходила гейты, а publish снова
- * снимал тему на 404 (04.12 spark 562, пост 9225). Пост в корзине (`trash`) не трогаем: его
- * обновляет updateEntry. true — ссылка сброшена.
+ * `sat rework <id> --force` возвращает тему: пост, удалённый в WP или лежащий в корзине, к ней больше не
+ * привязан, и публикация создаёт новый (`forgotten`). Без этого правка проходила гейты, а publish снова
+ * снимал тему на 404 (04.12 spark 562, пост 9225) либо каждым тактом обновлял пост в корзине, и статья не
+ * выходила. Спрашиваем сайт, а не базу: в корзину пост мог отправить и достать оттуда автор. Живой пост
+ * остаётся у темы (`kept`), базу при этом не трогаем: сорвись переделка, `trashRejected` принял бы
+ * возвращённый автором пост за невышедший и удалил. Вышедший пост закрывает тему (`live`).
  */
-export function forgetDeletedPost(db: Db, draftId: number): boolean {
-  return (
-    db
-      .prepare(
-        "UPDATE drafts SET wp_post_id = NULL, wp_url = NULL, wp_status = NULL WHERE id = ? AND wp_status = 'deleted'",
-      )
-      .run(draftId).changes > 0
-  );
+export async function returnPost(
+  db: Db,
+  draft: { id: number; candidate_id: number; wp_post_id: number | null; wp_status: string | null },
+  status: WpPostOps["status"],
+): Promise<"forgotten" | "kept" | "live"> {
+  if (!draft.wp_post_id) return "kept";
+  const now =
+    draft.wp_status === "deleted"
+      ? null
+      : await status(draft.wp_post_id).catch((err: unknown) => {
+          if (postGone(err)) return null;
+          throw err;
+        });
+  if (now?.status === "publish") {
+    db.prepare("UPDATE drafts SET wp_status = 'publish', wp_url = ? WHERE id = ?").run(
+      now.link,
+      draft.id,
+    );
+    db.prepare("UPDATE candidates SET status = 'published' WHERE id = ?").run(draft.candidate_id);
+    return "live";
+  }
+  if (now && now.status !== "trash") return "kept";
+  db.prepare(
+    "UPDATE drafts SET wp_post_id = NULL, wp_url = NULL, wp_status = NULL, wp_seen = NULL WHERE id = ?",
+  ).run(draft.id);
+  return "forgotten";
 }
 
 /**
@@ -717,9 +748,21 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
         continue;
       }
       try {
-        if (ctx.force && forgetDeletedPost(ctx.db, d.id)) {
-          const gone = (ctx.journal.stats.wp_forgotten ??= []) as unknown[];
-          gone.push({ id: d.candidate_id, post: d.wp_post_id });
+        if (ctx.force) {
+          const back = await returnPost(ctx.db, d, (id) =>
+            createWp({ baseUrl: readSecret("WP_URL") }).getEntryStatus(id, {
+              username: readSecret("WP_USER"),
+              appPassword: readSecret("WP_APP_PASSWORD"),
+            }),
+          );
+          if (back === "live") {
+            list.push({ id: d.candidate_id, refused: `пост ${d.wp_post_id} уже вышел` });
+            continue;
+          }
+          if (back === "forgotten") {
+            const gone = (ctx.journal.stats.wp_forgotten ??= []) as unknown[];
+            gone.push({ id: d.candidate_id, post: d.wp_post_id });
+          }
         }
         const cand = row.get(d.candidate_id) as Candidate;
         const src = await refreshSource(
@@ -776,6 +819,7 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
     const baseUrl = readSecret("WP_URL");
     const wp = createWp({ baseUrl });
     const creds = { username: readSecret("WP_USER"), appPassword: readSecret("WP_APP_PASSWORD") };
+    const snapshot = (id: number) => postSnapshot(baseUrl, creds, id);
     const styleFailures = (dir: string, slug: string) =>
       lint(ctx.gateDeps.lintPy, dir, slug, ctx.cfg.domain, slug).style;
     const busy = { dates: null as string[] | null };
@@ -801,6 +845,8 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
             creds,
             styleFailures,
             busy,
+            snapshot,
+            overwrite: ctx.overwrite,
             findLost: (id) => markedDraft(baseUrl, creds, id),
           },
           d,
@@ -809,6 +855,9 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
         if ("held" in res) {
           const list = (ctx.journal.stats.gate_held ??= []) as unknown[];
           list.push({ id: d.candidate_id, reason: res.held });
+        } else if ("edited" in res) {
+          const list = (ctx.journal.stats.author_edited ??= []) as unknown[];
+          list.push({ id: d.candidate_id, post: d.wp_post_id, reason: res.edited });
         } else if ("gone" in res) {
           const list = (ctx.journal.stats.wp_gone ??= []) as unknown[];
           list.push({ id: d.candidate_id, reason: res.gone });
@@ -874,7 +923,13 @@ async function relinkCommand(
       raw: (id) => wp.rawContent(id, creds),
       // без title toolkit (0.16.1+) не трогает заголовок
       write: async (id, html) => {
-        await wp.updateEntry(id, { contentHtml: html }, creds);
+        await writeSeen(
+          db,
+          (post) => postSnapshot(baseUrl, creds, post),
+          async () => void (await wp.updateEntry(id, { contentHtml: html }, creds)),
+          id,
+          html,
+        );
       },
     },
     apply,
@@ -963,9 +1018,11 @@ export async function main(argv: string[]): Promise<number> {
   const journal = createJournal(db, cfg, command);
   const accepted = acceptLive(db);
   if (optionalSecret("WP_URL")) {
-    const wp = createWp({ baseUrl: readSecret("WP_URL") });
+    const baseUrl = readSecret("WP_URL");
+    const wp = createWp({ baseUrl });
     const creds = { username: readSecret("WP_USER"), appPassword: readSecret("WP_APP_PASSWORD") };
     accepted.push(...(await syncLive(db, (id) => wp.getEntryStatus(id, creds))));
+    await rememberOld(db, cfg, (id) => postSnapshot(baseUrl, creds, id));
   }
   for (const id of accepted) journal.touch(id);
   if (accepted.length) journal.stats.accepted = accepted;
@@ -1075,6 +1132,7 @@ export async function main(argv: string[]): Promise<number> {
     journal,
     ids,
     force: rest.includes("--force"),
+    overwrite: command === "publish" && ids.length > 0 && rest.includes("--force"),
     stateDir,
     advanced: command === "tick" ? new Set() : null,
     draftsDir: join(stateDir, "drafts"),

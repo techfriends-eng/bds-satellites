@@ -7,7 +7,7 @@ import {
   syncLive,
   sweepExhausted,
   trashRejected,
-  forgetDeletedPost,
+  returnPost,
   dropExhausted,
   draftRoom,
   exitCode,
@@ -391,7 +391,7 @@ test("offerSteps: режим offers — только сбор и отбор, к�
   for (const c of ["draft", "publish", "rework", "visuals"]) assert.equal(offerSteps(c), null);
 });
 
-test("rework --force: удалённый пост отвязан, пост в корзине остаётся", () => {
+test("rework --force: пост удалён или в корзине — отвязан, возвращён автором — остаётся", async () => {
   const db = openState(":memory:");
   const ins = db.prepare(
     `INSERT INTO candidates (url_hash, url, source_id, kind, title, summary, published, fetched_at, status)
@@ -404,10 +404,36 @@ test("rework --force: удалённый пост отвязан, пост в к
   const c2 = Number(ins.run("h2", "u2").lastInsertRowid);
   const d1 = Number(dr.run(c1, 9225, "deleted").lastInsertRowid);
   const d2 = Number(dr.run(c2, 9226, "trash").lastInsertRowid);
-  assert.equal(forgetDeletedPost(db, d1), true);
-  assert.equal(forgetDeletedPost(db, d2), false);
-  const row = (id: number) =>
-    db.prepare("SELECT wp_post_id, wp_url, wp_status FROM drafts WHERE id = ?").get(id) as object;
-  assert.deepEqual({ ...row(d1) }, { wp_post_id: null, wp_url: null, wp_status: null });
-  assert.deepEqual({ ...row(d2) }, { wp_post_id: 9226, wp_url: "u", wp_status: "trash" });
+  const at = (status: string) => async () => ({ status, link: "new" });
+  const draft = (id: number) =>
+    db.prepare("SELECT * FROM drafts WHERE id = ?").get(id) as Parameters<typeof returnPost>[1];
+  const row = (id: number) => ({
+    ...(db
+      .prepare("SELECT wp_post_id, wp_url, wp_status FROM drafts WHERE id = ?")
+      .get(id) as object),
+  });
+  const none = { wp_post_id: null, wp_url: null, wp_status: null };
+  assert.equal(
+    await returnPost(db, draft(d1), async () => assert.fail("спрашивать нечего")),
+    "forgotten",
+  );
+  assert.deepEqual(row(d1), none);
+  // Автор достал пост из корзины: тема его сохраняет, а сорвись переделка, пост не удаляется снова.
+  assert.equal(await returnPost(db, draft(d2), at("draft")), "kept");
+  const trashed: number[] = [];
+  await trashRejected(db, {
+    status: at("draft"),
+    trash: async (id) => void trashed.push(id),
+    unschedule: async () => {},
+  });
+  assert.deepEqual(trashed, []);
+  assert.deepEqual(row(d2), { wp_post_id: 9226, wp_url: "u", wp_status: "trash" });
+  // Автор сам отправил в корзину пост из расписания: в базе об этом ничего нет.
+  db.prepare("UPDATE drafts SET wp_status = 'future' WHERE id = ?").run(d2);
+  assert.equal(await returnPost(db, draft(d2), at("trash")), "forgotten");
+  assert.deepEqual(row(d2), none);
+  const d3 = Number(
+    dr.run(Number(ins.run("h3", "u3").lastInsertRowid), 9227, "trash").lastInsertRowid,
+  );
+  assert.equal(await returnPost(db, draft(d3), at("publish")), "live");
 });
