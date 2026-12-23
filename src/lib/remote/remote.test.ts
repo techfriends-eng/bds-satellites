@@ -242,7 +242,7 @@ test("пределы времени вложены: очередь и прого
 
 test("Docker стенда упал при старте сети: второй запуск, третьего нет", () => {
   const script = readFileSync(join("ops", "sat-stand.sh"), "utf8");
-  const loop = /^for _ in 1 2; do\n[\s\S]*?^docker version [^\n]*$/m.exec(script)?.[0];
+  const loop = /^for _ in 1 2; do\n[\s\S]*?^timeout 5 docker version [^\n]*$/m.exec(script)?.[0];
   assert.ok(loop);
   const start = (fails: number) => {
     const dir = mkdtempSync(join(tmpdir(), "sat-dockerd-"));

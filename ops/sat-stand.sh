@@ -4,7 +4,10 @@
 # Поднимает свой rootless Docker на время вызова. Между вызовами остаются только образы.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-DISK_MAX_MB=20480
+# Образы копятся у каждого из трёх сайтов отдельно, диск один на всех, вместе с attestor-ом: своё стирается и по размеру,
+# и когда на диске мало места.
+DISK_MAX_MB=12288
+FREE_MIN_MB=12288
 CLEAN_S=180
 # Сколько ждать чужой прогон. Вместе с самим прогоном и уборкой меньше RuntimeMaxSec юнита.
 WAIT_S=1200
@@ -45,8 +48,13 @@ timeout -k 5 "$CLEAN_S" rootlesskit bash -ec '
   find "$1" -mindepth 1 -maxdepth 1 ! \( -name docker -type d \) -exec rm -rf {} +
   mkdir -p "$1/docker"
   find "$1/docker" -mindepth 1 -maxdepth 1 ! \( \( -name image -o -name overlay2 -o -name containerd \) -type d \) -exec rm -rf {} +
-  [ "$(du -sm "$1/docker" | cut -f1)" -lt "$2" ] || rm -rf "$1"/docker/*' _ "$STATE_DIRECTORY" "$DISK_MAX_MB" </dev/null >&2 9>&- ||
+  free() { df -m --output=avail "$1" | tail -1; }
+  { [ "$(du -sm "$1/docker" | cut -f1)" -lt "$2" ] && [ "$(free "$1")" -ge "$3" ]; } || rm -rf "$1"/docker/*
+  ' _ "$STATE_DIRECTORY" "$DISK_MAX_MB" "$FREE_MIN_MB" </dev/null >&2 9>&- ||
   refuse "хранилище стенда не убралось, следующий вызов продолжит; причина в журнале юнита"
+free=$(df -m --output=avail "$STATE_DIRECTORY" | tail -1)
+[ "$free" -ge "$FREE_MIN_MB" ] ||
+  refuse "на progon свободно $((free)) МБ, нужно $FREE_MIN_MB: своё стенд стёр, место занято чужим"
 
 # Лимиты cpu и памяти из compose rootless Docker умеет только через systemd: свой экземпляр, в cgroup этого же вызова.
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
@@ -60,14 +68,14 @@ for _ in 1 2; do
     </dev/null >&2 9>&- &
   dockerd=$!
   for _ in $(seq 60); do
-    docker version >/dev/null 2>&1 && break 2
+    timeout 5 docker version >/dev/null 2>&1 && break 2
     kill -0 "$dockerd" 2>/dev/null || break
     sleep 1
   done
   if kill -0 "$dockerd" 2>/dev/null; then break; fi
   echo "Docker стенда завершился при старте" >&2
 done
-docker version >/dev/null 2>&1 || refuse "Docker стенда не поднялся, причина в журнале юнита"
+timeout 5 docker version >/dev/null 2>&1 || refuse "Docker стенда не поднялся, причина в журнале юнита"
 
 # cat с обеих сторон: сокет для node неблокирующий, длинный ответ обрывался бы на выходе процесса.
 cat | setpriv --no-new-privs node "$here/stand/boot.mjs" 9>&- | cat
