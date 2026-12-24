@@ -12,9 +12,19 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { parseSiteConfig } from "../config/site.ts";
 import type { Llm } from "../llm/client.ts";
+import { StandBusy } from "../remote/remote.ts";
 import { openState } from "../store/db.ts";
 import { checkDraft, runOnce } from "./check.ts";
-import { clearWork, commandFor, runStand, shellExec, standEnv, type Exec } from "./runner.ts";
+import {
+  clearWork,
+  commandFor,
+  runStand,
+  shellExec,
+  standEnv,
+  type Exec,
+  type RunResults,
+} from "./runner.ts";
+import type { StandRunner } from "./serve.ts";
 
 const ROOT = join(import.meta.dirname, "..", "..", "..");
 const pre = (lang: string, body: string) =>
@@ -133,6 +143,49 @@ test("прогон: упал → починка через LLM меняет ко
   assert.equal(run.log[0].cause, "exit 1");
   const st = db.prepare("SELECT status FROM candidates WHERE id = 5").get() as { status: string };
   assert.equal(st.status, "ran");
+});
+
+test("прогон: стенд занят после починки — исправленный код сохранён, но не принят", async () => {
+  const { cfg, db, dir } = setup();
+  const seen: string[] = [];
+  let fixes = 0;
+  const llm: Llm = {
+    spent: () => 0,
+    exhausted: () => false,
+    ceiling: () => null,
+    charge: () => {},
+    flush: async () => {},
+    ask: async () => {
+      fixes++;
+      return JSON.stringify({ files: { "run.sh": "# run.sh · Kafka 4.3.2\necho ok\n" } });
+    },
+  };
+  const step = (rc: number, out: string) => ({ rc, out, seconds: 1 });
+  let free = false;
+  const stand: StandRunner = (_project, files): RunResults => {
+    seen.push(files.get("run.sh")!);
+    if (seen.length === 1) return { "run.sh": step(1, "boom") };
+    if (!free) throw new StandBusy("хост стенда: занят");
+    return { "run.sh": step(0, "stand ok"), "t.py": step(0, "True") };
+  };
+  const run = () =>
+    checkDraft(
+      { db, cfg, llm, promptDirs: [join(ROOT, "prompts")], stand },
+      { candidate_id: 5, dir },
+      "s1",
+    );
+  const status = () =>
+    (db.prepare("SELECT status FROM candidates WHERE id = 5").get() as { status: string }).status;
+  await assert.rejects(run(), StandBusy);
+  assert.equal(status(), "drafted");
+  assert.equal(existsSync(join(dir, ".work", "run.json")), false);
+  const html = readFileSync(join(dir, "s1.html"), "utf8");
+  assert.ok(html.includes("echo ok") && html.includes("[[output run.sh]]"));
+  free = true;
+  assert.equal(await run(), true);
+  assert.equal(status(), "ran");
+  assert.match(seen[2], /echo ok/);
+  assert.equal(fixes, 1, "вторая починка не покупается");
 });
 
 test("прогон: починки кончились — run_failed, вывод не вставлен", async () => {

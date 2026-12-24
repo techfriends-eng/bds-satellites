@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { shellExec, type RunResults, type StepResult } from "../stand/runner.ts";
+import { hasCompose, shellExec, type RunResults, type StepResult } from "../stand/runner.ts";
 import type { Request, Response, StandRunner } from "../stand/serve.ts";
 
 /**
@@ -71,9 +71,14 @@ export function envelope(request: Request): string {
 
 /**
  * Ответ стенда — чужие данные: код статьи и процесс, который собирает ответ, работают от одного пользователя.
- * Берутся только ожидаемые файлы, у каждого — число и строка; остальное — отказ.
+ * Берутся только ожидаемые файлы, у каждого — число и строка; остальное — отказ. После удачного run.sh раннер отдаёт
+ * результат каждого файла и остановки compose: без них прогон не засчитывается, иначе в статье остался бы старый вывод.
  */
-export function standResults(raw: unknown, outputs: string[]): RunResults {
+export function standResults(
+  raw: unknown,
+  outputs: string[],
+  files: Map<string, string> = new Map(),
+): RunResults {
   if (typeof raw !== "object" || raw === null) throw new Error("хост стенда: results не объект");
   const allowed = new Set(["run.sh", "_down", ...outputs]);
   const entries = Object.entries(raw).map(([name, step]): [string, StepResult] => {
@@ -89,7 +94,15 @@ export function standResults(raw: unknown, outputs: string[]): RunResults {
   });
   if (!entries.some(([name]) => name === "run.sh"))
     throw new Error("хост стенда: в ответе нет результата run.sh");
-  return Object.fromEntries(entries);
+  const results = Object.fromEntries(entries);
+  if (results["run.sh"].rc === 0) {
+    const missing = [...outputs, ...(hasCompose(files) ? ["_down"] : [])].filter(
+      (name) => !Object.hasOwn(results, name),
+    );
+    if (missing.length)
+      throw new Error(`хост стенда: в ответе нет результатов ${missing.join(", ")}`.slice(0, 300));
+  }
+  return results;
 }
 
 /**
@@ -122,6 +135,7 @@ export function remoteStand(transport: Transport, up?: () => void): StandRunner 
     standResults(
       callRemote(transport, envelope({ project, files: [...files], outputs, pyRun }), up),
       outputs,
+      files,
     );
 }
 

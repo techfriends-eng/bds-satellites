@@ -133,6 +133,10 @@ export function standEnv(project: string, from: NodeJS.ProcessEnv = process.env)
 /** Имена, которые `docker compose` находит сам: стенд с любым из них надо остановить. */
 const COMPOSE_FILES = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"];
 
+export function hasCompose(files: Map<string, string>): boolean {
+  return COMPOSE_FILES.some((f) => files.has(f));
+}
+
 /**
  * budgetMs — предел на весь прогон вместе с остановкой compose. Без него run.sh и десяток зависших примеров длятся больше
  * часа, и вызов снаружи обрывают раньше, чем стенд остановлен.
@@ -174,7 +178,7 @@ export function runStand(
       if (name === "run.sh" && results[name].rc !== 0) break; // без стенда задания не имеют смысла
     }
   } finally {
-    if (COMPOSE_FILES.some((f) => files.has(f))) {
+    if (hasCompose(files)) {
       const { group: _, ...down } = exec(
         "docker compose down -v --remove-orphans",
         work,

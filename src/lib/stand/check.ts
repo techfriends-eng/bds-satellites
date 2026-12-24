@@ -130,6 +130,9 @@ export async function checkDraft(
     for (const [name, body] of Object.entries(fix.files ?? {})) {
       if (parsed.files.has(name)) html = setFile(html, name, body);
     }
+    // Починка оплачена и списана с fixesLeft: если следующий прогон прервётся (стенд занят, пропала связь), новый такт
+    // начнёт с исправленного кода. Статус темы и run.json прежние, без прогона этот код не принят.
+    writeFileSync(paths.html, html);
   }
   const ok = Object.keys(results).length > 0 && Object.keys(failed(results)).length === 0;
   if (ok) {

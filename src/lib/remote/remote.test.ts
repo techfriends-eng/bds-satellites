@@ -130,6 +130,23 @@ test("ответ стенда — чужие данные: лишние имен
   });
 });
 
+test("ответ стенда без части результатов не засчитывается; упавший run.sh остальных и не запускал", () => {
+  const step = (rc: number) => ({ rc, out: "", seconds: 1 });
+  const compose = new Map([["docker-compose.yml", ""]]);
+  const names = ["run.sh", "main.py"];
+  const full = { "run.sh": step(0), "main.py": step(1), _down: step(0) };
+  const { _down, ...noDown } = full;
+  assert.throws(() => standResults({ "run.sh": step(0) }, names), /нет результатов main\.py/);
+  assert.throws(() => standResults(noDown, names, compose), /нет результатов _down/);
+  assert.deepEqual(standResults(full, names, compose), full);
+  assert.deepEqual(standResults(noDown, names), noDown);
+  const fell = { "run.sh": step(1), _down };
+  assert.deepEqual(standResults(fell, names, compose), fell);
+  const answer = JSON.stringify({ ok: true, results: noDown });
+  const stand = remoteStand(() => ({ rc: 0, out: answer, err: "" }));
+  assert.throws(() => stand("sat-kafka-1", compose, names, ""), /нет результатов _down/);
+});
+
 test("standFromEnv: без SAT_STAND_HOST локально, с ним только по ssh", () => {
   assert.equal(standFromEnv({}), undefined);
   assert.equal(typeof standFromEnv({ SAT_STAND_HOST: "progon" }), "function");
@@ -174,13 +191,33 @@ test("sat-remote.sh: гаснущий хост отвечает 255, ping не �
     spawnSync("bash", [join("ops", "sat-remote.sh")], {
       input: "",
       encoding: "utf8",
-      env: { ...process.env, SAT_STOPPING: mark, ...env },
+      env: { ...process.env, SAT_STOPPING: mark, SAT_LOCK: tmpdir(), ...env },
     });
   assert.equal(run({ SSH_ORIGINAL_COMMAND: "ping" }).status, 0);
   assert.equal(run({ SSH_ORIGINAL_COMMAND: "run" }).status, 1); // сокета на этой машине нет
   writeFileSync(mark, "");
   assert.equal(run({ SSH_ORIGINAL_COMMAND: "ping" }).status, 255);
   assert.equal(run({ SSH_ORIGINAL_COMMAND: "run" }).status, 255);
+});
+
+test("sat-remote.sh: одновременный вызов сайта ждёт замка и отвечает «занято»", async () => {
+  const lock = base();
+  const holder = spawn("flock", [lock, "bash", "-c", "echo held; exec sleep 30"], {
+    stdio: ["ignore", "pipe", "inherit"],
+    detached: true,
+  });
+  try {
+    await new Promise((held) => holder.stdout.once("data", held));
+    const r = spawnSync("bash", [join("ops", "sat-remote.sh")], {
+      input: "{}",
+      encoding: "utf8",
+      env: { ...process.env, SAT_STOPPING: join(lock, "нет"), SAT_LOCK: lock, SAT_PREV_WAIT: "1" },
+    });
+    assert.equal(r.status, 0);
+    assert.equal(JSON.parse(r.stdout).busy, true);
+  } finally {
+    process.kill(-holder.pid!, "SIGKILL");
+  }
 });
 
 test("progon-up.sh: ждёт остановки, включает, ждёт ssh; без прав AWS отказывает сразу", () => {
