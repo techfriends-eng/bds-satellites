@@ -94,7 +94,7 @@ test("Stack Radar: занятый основным контуром кандид
     ["https://ex.com/a", "aiven", "blog", "A", "", null],
     ["https://ex.com/b", "aiven", "blog", "B", "", null],
   ]);
-  assert.equal(await markRadar(db, async () => ["https://www.ex.com/b/?utm_source=x"]), 1);
+  assert.equal((await markRadar(db, async () => ["https://www.ex.com/b/?utm_source=x"])).radar, 1);
   const st = db.prepare("SELECT status FROM candidates WHERE url = 'https://ex.com/b'").get() as {
     status: string;
   };

@@ -3,7 +3,8 @@
 # Запуск автором с wsa100 в обычном терминале (sudo и секреты на auto08 у Claude закрыты):
 #   bash ~/work/bds-satellites/ops/bds_offers_setup.sh
 # Что делает на auto08, идемпотентно:
-#   1. база sat: таблица sat.bds_offers; sat_writer (спутники) — SELECT/INSERT/UPDATE, sat_hub — SELECT;
+#   1. база sat: таблица sat.bds_offers; sat_writer (спутники) — SELECT, INSERT и UPDATE только (status, decided_at),
+#      sat_hub — SELECT;
 #   2. роль sat_radar (пароль генерируется на auto08 и живёт только в /etc/stack-radar.env):
 #      SELECT и UPDATE (status, decided_at, card_msg_id, card_sent_at), вход только с 127.0.0.1;
 #   3. /etc/stack-radar.env: SAT_OFFERS_DB_URL и PICK_LONGREAD_THREAD_ID=1942 (тема «longreadBDS»);

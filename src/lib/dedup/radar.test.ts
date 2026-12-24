@@ -26,10 +26,11 @@ test("предложенную новость отклонили: тема во�
     ["https://y/published", "bds_offer", null],
     ["https://y/longread", "radar", null], // одобренное предложение BDS
   ]);
-  assert.equal(await markRadar(db, async () => ["https://y/offered", "https://y/published"]), 2);
+  const both = ["https://y/offered", "https://y/published"];
+  assert.deepEqual(await markRadar(db, async () => both), { radar: 2, bds: 0 });
   assert.equal(row("https://y/offered").status, "radar");
 
-  assert.equal(await markRadar(db, async () => ["https://y/published"]), 0);
+  assert.deepEqual(await markRadar(db, async () => ["https://y/published"]), { radar: 0, bds: 0 });
   assert.deepEqual(row("https://y/offered"), { status: "new", skip_reason: null });
   assert.equal(row("https://y/published").status, "radar");
   assert.equal(row("https://y/longread").status, "radar");
@@ -41,7 +42,7 @@ test("пока тема ждала, BDS разобрал материал: сп�
   db.prepare("INSERT INTO bds_links (url_hash, post_link) VALUES (?, 'https://bds/p')").run(
     urlHash("https://y/linked"),
   );
-  await markRadar(db, async () => ["https://y/other"]);
+  assert.deepEqual(await markRadar(db, async () => ["https://y/other"]), { radar: 0, bds: 1 });
   assert.equal(row("https://y/linked").status, "bds");
 });
 

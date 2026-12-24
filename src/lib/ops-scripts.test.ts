@@ -117,6 +117,20 @@ test("пароль sat_radar не попадает в аргументы ком�
   assert.doesNotMatch(s.read("argv") + r.out, /radarsecret/);
 });
 
+test("bds_offers_taken.sh: проверка CHECK доходит до psql целиком и стоит до COMMIT", () => {
+  const s = stand({ ssh: 'cat > "$FIX/sql"' });
+  for (const args of ["", "rollback"]) {
+    const r = spawnSync("bash", [join(OPS, "bds_offers_taken.sh"), ...(args ? [args] : [])], {
+      encoding: "utf8",
+      env: { ...process.env, FIX: s.fix, PATH: `${join(s.fix, "bin")}:${process.env.PATH}` },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const sql = s.read("sql");
+    assert.match(sql, /DO \$\$\n[\s\S]+~ '\\mstatus\\M';[\s\S]+END \$\$;\n[\s\S]+COMMIT;/);
+    assert.equal(/'taken'\)\)/.test(sql), args === "");
+  }
+});
+
 /** Сторож базы sat, как его подключает check.sh: `source` при готовых note и grade; `psql` подставной. */
 function satChecks(psql: string, env: NodeJS.ProcessEnv = {}) {
   const s = stand({ sudo: 'shift 2; exec "$@"', psql });

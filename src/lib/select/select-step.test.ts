@@ -118,7 +118,7 @@ test("тема в очереди предложений снова сверяе�
     urlHash("https://y/on-bds"),
   );
   assert.equal(markBds(db), 1);
-  assert.equal(await markRadar(db, async () => ["https://y/on-radar"]), 1);
+  assert.equal((await markRadar(db, async () => ["https://y/on-radar"])).radar, 1);
   const s = sat();
   await selectStep(
     ctxOf("offers", db, async () => "[]"),

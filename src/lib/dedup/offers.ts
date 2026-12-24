@@ -37,8 +37,8 @@ export const OFFER_PENDING_SQL = `SELECT url_hash FROM sat.bds_offers WHERE stat
 export const OFFER_TAKEN_SQL = `UPDATE sat.bds_offers SET status = 'taken', decided_at = now()
   WHERE status = 'pending' AND url_hash = ANY($1) RETURNING url_hash`;
 
-/** Всё, что BDS уже занял, любого сайта. */
-export const OFFER_TAKEN_LIST_SQL = `SELECT url_hash FROM sat.bds_offers WHERE status = 'taken'`;
+/** Всё, что осталось за BDS, любого сайта: взято по карточке (`approved`) или разобрано им самим (`taken`). */
+export const OFFER_HELD_LIST_SQL = `SELECT url_hash FROM sat.bds_offers WHERE status IN ('approved', 'taken')`;
 
 type Row = {
   id: number;
@@ -86,11 +86,11 @@ async function closeTaken(db: Db, query: Query, stats: OfferStats): Promise<void
 }
 
 /**
- * Снять свои темы, которые BDS занял. С любой оценкой: порог предложений выше порога обычного отбора, и сайт, оценивший
+ * Снять свои темы, которые остались за BDS. С любой оценкой: порог предложений выше порога обычного отбора, и сайт, оценивший
  * материал скромнее, взял бы его, пока ссылка BDS не дошла до его индекса.
  */
-async function dropTaken(db: Db, query: Query, stats: OfferStats): Promise<void> {
-  const { rows } = (await query(OFFER_TAKEN_LIST_SQL, [])) as { rows: { url_hash: string }[] };
+async function dropHeld(db: Db, query: Query, stats: OfferStats): Promise<void> {
+  const { rows } = (await query(OFFER_HELD_LIST_SQL, [])) as { rows: { url_hash: string }[] };
   const drop = db.prepare(
     "UPDATE candidates SET status = 'radar' WHERE url_hash = ? AND status IN ('new', 'bds_offer')",
   );
@@ -108,7 +108,7 @@ export async function syncBdsOffers(
   const { bdsMinRelevance, bdsMinDepth } = cfg.select;
   const stats: OfferStats = { offered: 0, queued: 0, pending: 0, bds: 0, returned: 0 };
   await closeTaken(db, query, stats);
-  await dropTaken(db, query, stats);
+  await dropHeld(db, query, stats);
   const rows = db
     .prepare(
       `SELECT id, url_hash, url, source_id, kind, title, summary, score_relevance, score_depth, score_reason, status

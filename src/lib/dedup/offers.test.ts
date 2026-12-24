@@ -9,7 +9,7 @@ import {
   OFFER_INSERT_SQL,
   OFFER_PENDING_SQL,
   OFFER_SELECT_SQL,
-  OFFER_TAKEN_LIST_SQL,
+  OFFER_HELD_LIST_SQL,
   OFFER_TAKEN_SQL,
   syncBdsOffers,
 } from "./offers.ts";
@@ -58,10 +58,10 @@ function fakeSat(
     }
     const pending = () => Object.keys(rows).filter((h) => rows[h].status === "pending");
     if (sql === OFFER_PENDING_SQL) return { rows: pending().map((h) => ({ url_hash: h })) };
-    if (sql === OFFER_TAKEN_LIST_SQL)
+    if (sql === OFFER_HELD_LIST_SQL)
       return {
         rows: Object.keys(rows)
-          .filter((h) => rows[h].status === "taken")
+          .filter((h) => ["approved", "taken"].includes(rows[h].status))
           .map((h) => ({ url_hash: h })),
       };
     const hashes = params[0] as string[];
@@ -152,17 +152,24 @@ test("карточка показана недавно — спутник ждё
   assert.match(OFFER_SELECT_SQL, /card_sent_at/);
 });
 
-test("занятую BDS тему не берёт и сайт, оценивший её ниже порога предложений", async () => {
+test("одобренную и занятую BDS тему не берёт и сайт, оценивший её ниже порога предложений", async () => {
   const db = seed([
+    ["https://y/approved", 7, 6, "new"],
     ["https://y/taken", 7, 6, "new"],
+    ["https://y/rejected", 7, 6, "new"],
     ["https://y/free", 7, 6, "new"],
   ]);
   const sat = fakeSat({
+    [urlHash("https://y/approved")]: { status: "approved", offered_at: "2026-11-20" },
     [urlHash("https://y/taken")]: { status: "taken", offered_at: "2026-11-20" },
+    [urlHash("https://y/rejected")]: { status: "rejected", offered_at: "2026-11-20" },
   });
   const stats = await syncBdsOffers(db, cfg, sat.query, new Date("2026-11-23"));
-  assert.equal(stats.bds, 1);
+  assert.equal(stats.bds, 2);
+  assert.match(OFFER_HELD_LIST_SQL, /'approved', 'taken'/);
+  assert.equal(status(db, "https://y/approved"), "radar");
   assert.equal(status(db, "https://y/taken"), "radar");
+  assert.equal(status(db, "https://y/rejected"), "new");
   assert.equal(status(db, "https://y/free"), "new");
 });
 

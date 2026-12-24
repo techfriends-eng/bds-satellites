@@ -26,6 +26,16 @@ BEGIN;
 ALTER TABLE sat.bds_offers DROP CONSTRAINT IF EXISTS bds_offers_status_check;
 $fill
 ALTER TABLE sat.bds_offers ADD CONSTRAINT bds_offers_status_check CHECK (status IN ($allowed));
+-- DROP выше снимает CHECK по имени. Остался второй, под другим именем: он запрещал бы \`taken\` дальше, откатываем всё.
+DO \$\$
+DECLARE names text;
+BEGIN
+  SELECT string_agg(conname, ', ' ORDER BY conname) INTO names FROM pg_constraint
+   WHERE conrelid = 'sat.bds_offers'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) ~ '\mstatus\M';
+  IF names IS DISTINCT FROM 'bds_offers_status_check' THEN
+    RAISE EXCEPTION 'на sat.bds_offers.status не один CHECK: %. Лишний снять руками и повторить', names;
+  END IF;
+END \$\$;
 -- Спутнику нужны только решение и его время, а не вся чужая строка.
 REVOKE UPDATE ON sat.bds_offers FROM sat_writer;
 GRANT UPDATE (status, decided_at) ON sat.bds_offers TO sat_writer;
