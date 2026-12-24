@@ -11,16 +11,20 @@ if [ -e "${SAT_STOPPING:-/run/progon-idle.stopping}" ]; then
   exit 255
 fi
 [ "${SSH_ORIGINAL_COMMAND:-}" != ping ] || { echo "стенд отвечает"; exit 0; }
-# Прошлый вызов сайта ещё жив: заканчивает уборку или остался после обрыва связи. Сокет второго не примет и молча закроет
-# соединение, поэтому короткое ожидание, затем «занято», а не ошибка.
-prev() { [ -n "$(systemctl list-units --no-legend --state=active,activating,deactivating "$(id -un)-stand@*.service" 2>/dev/null)" ]; }
+# Сокет второго вызова сайта не примет и молча закроет соединение, поэтому короткое ожидание, затем «занято», а не ошибка.
+# Одновременный вызов (такт и ручная stand-check.sh) держит замок на доме сайта до конца работы client.mjs. Прошлый вызов
+# после обрыва связи или на уборке замок уже отпустил, его видно по юниту.
 wait_s=${SAT_PREV_WAIT:-90}
+busy() {
+  cat >/dev/null
+  printf '{"ok":false,"error":"прошлый вызов стенда ещё идёт","busy":true}'
+  exit 0
+}
+exec 9<"${SAT_LOCK:-/var/lib/$(id -un)}"
+flock -w "$wait_s" 9 || busy
+prev() { [ -n "$(systemctl list-units --no-legend --state=active,activating,deactivating "$(id -un)-stand@*.service" 2>/dev/null)" ]; }
 while prev; do
-  if [ "$SECONDS" -ge "$wait_s" ]; then
-    cat >/dev/null
-    printf '{"ok":false,"error":"прошлый вызов стенда ещё идёт","busy":true}'
-    exit 0
-  fi
+  [ "$SECONDS" -lt "$wait_s" ] || busy
   sleep 2
 done
 exec node "$here/stand/client.mjs" "/run/$(id -un)-stand.sock"
