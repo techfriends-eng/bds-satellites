@@ -10,7 +10,7 @@ import {
 } from "@techfriends-eng/toolkit/llm";
 import { parseSiteConfig } from "../config/site.ts";
 import { openState } from "../store/db.ts";
-import type { ClaudeCli } from "./claude-cli.ts";
+import { LimitReached, type ClaudeCli } from "./claude-cli.ts";
 import {
   BudgetExceeded,
   CACHE_BREAK,
@@ -334,6 +334,21 @@ test("подписка недоступна (проба упала) — пото
     llm.ask("review", "s", "u", 100),
     (e: Error) =>
       e instanceof BudgetExceeded && /^подписка Claude недоступна: проба/.test(e.message),
+  );
+});
+
+test("лимит кончился на самом вызове — «занята», а не ошибка темы", async () => {
+  const only = parseSiteConfig(multi_yaml("review: claude-cli:sonnet"));
+  const cli = {
+    allowed: async () => ({ ok: true, why: "" }),
+    ask: async () => {
+      throw new LimitReached("claude-cli: weekly limit", { status: "rejected", at: 0 });
+    },
+  } satisfies ClaudeCli;
+  const llm = createLlm(openState(":memory:"), only, fakeChat([]).chat, undefined, cli);
+  await assert.rejects(
+    llm.ask("review", "s", "u", 100),
+    (e: Error) => e instanceof BudgetExceeded && /^подписка Claude занята: /.test(e.message),
   );
 });
 

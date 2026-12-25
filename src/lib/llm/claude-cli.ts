@@ -146,6 +146,15 @@ export function worstStatus(a: string | undefined, b: string): string {
   return r(b) > r(a) ? b : a;
 }
 
+/** Вызов отклонён лимитом подписки (429): это ожидание, а не сбой CLI. */
+export class LimitReached extends Error {
+  readonly limits: Limits;
+  constructor(message: string, limits: Limits) {
+    super(message);
+    this.limits = limits;
+  }
+}
+
 /** Разбор вывода `claude -p --output-format stream-json --verbose`: ответ и последнее событие лимитов. */
 export function parseStream(stdout: string, alias: string, now: number): CliResult {
   let limits: Limits | undefined;
@@ -183,13 +192,16 @@ export function parseStream(stdout: string, alias: string, now: number): CliResu
     } else if (ev.type === "assistant") {
       const m = (ev.message ?? {}) as { id?: string; content?: { type?: string; text?: string }[] };
       const text = (m.content ?? []).map((c) => (c.type === "text" ? (c.text ?? "") : "")).join("");
-      parts.set(m.id ?? "", (parts.get(m.id ?? "") ?? "") + text);
+      // Без текста — рассуждение или повтор запроса после обрыва связи, а не продолжение ответа.
+      if (text) parts.set(m.id ?? "", (parts.get(m.id ?? "") ?? "") + text);
     } else if (ev.type === "user") continued = true;
     else if (ev.type === "result") result = ev;
   }
   if (!result) throw new Error("claude-cli: в выводе нет result");
   if (result.is_error || result.subtype !== "success") {
-    throw new Error(`claude-cli: ${String(result.result ?? result.subtype).slice(0, 300)}`);
+    const why = `claude-cli: ${String(result.result ?? result.subtype).slice(0, 300)}`;
+    if (limits?.status === "rejected") throw new LimitReached(why, limits);
+    throw new Error(why);
   }
   const u = (result.usage ?? {}) as Record<string, number>;
   const model = Object.keys((result.modelUsage ?? {}) as object)[0] ?? alias;
@@ -327,6 +339,10 @@ export function createClaudeCli(
       try {
         res = parseStream(r.stdout, alias, clock());
       } catch (err) {
+        if (err instanceof LimitReached) {
+          remember(err.limits);
+          throw err;
+        }
         const tail = r.stderr.trim().split("\n").slice(-3).join(" | ");
         throw new Error(
           `${(err as Error).message}; код ${r.code}${tail ? `; stderr: ${tail.slice(0, 300)}` : ""}`,
@@ -350,6 +366,8 @@ export function createClaudeCli(
         try {
           await call(opts.probeModel, "Ответь одним словом: ok", "ok", undefined, 120_000);
         } catch (err) {
+          if (err instanceof LimitReached)
+            return { ok: false, why: `лимит подписки исчерпан: ${err.message}` };
           return {
             ok: false,
             why: `проба подписки не удалась: ${(err as Error).message}`,

@@ -8,7 +8,7 @@ import type {
 } from "@techfriends-eng/toolkit/llm";
 import type { SiteConfig } from "../config/site.ts";
 import { nowIso, type Db } from "../store/db.ts";
-import type { ClaudeCli } from "./claude-cli.ts";
+import { LimitReached, type ClaudeCli } from "./claude-cli.ts";
 
 /**
  * Вызов модели для этапов конвейера поверх toolkit/llm completeDetailed: журнал расхода в llm_calls,
@@ -323,13 +323,18 @@ export function createLlm(
     const gate = await cli.allowed();
     if (!gate.ok) throw new SubscriptionBusy(gate.why, gate.broken);
     const effort = cfg.llm.reasoning[stage]?.effort;
-    const res = await cli.ask(
-      alias,
-      system,
-      dropCacheBreak(user),
-      typeof effort === "string" ? effort : undefined,
-      maxTokens,
-    );
+    const res = await cli
+      .ask(
+        alias,
+        system,
+        dropCacheBreak(user),
+        typeof effort === "string" ? effort : undefined,
+        maxTokens,
+      )
+      .catch((err: unknown) => {
+        // Лимит кончился на самом вызове: ждать, как и до него.
+        throw err instanceof LimitReached ? new SubscriptionBusy(err.message) : err;
+      });
     const u = res.usage;
     log.run(
       nowIso(),

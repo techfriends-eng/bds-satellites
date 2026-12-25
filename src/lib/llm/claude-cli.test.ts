@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  LimitReached,
   spawnRun,
   CLI_DEFAULTS,
   createClaudeCli,
@@ -255,9 +256,38 @@ test("parseStream: CLI продолжил обрезанный ответ — в
   assert.equal(cut.truncated, true);
   assert.equal(cut.text, "начало конец");
   // Одно сообщение несколькими событиями (рассуждение, потом текст) — целый ответ.
-  const whole = parseStream([part("a", ""), part("a", "конец"), res].join("\n"), "sonnet", NOW);
+  const whole = parseStream(
+    [part("retry", ""), part("a", ""), part("a", "конец"), res].join("\n"),
+    "sonnet",
+    NOW,
+  );
   assert.equal(whole.truncated, false);
   assert.equal(whole.text, "конец");
+});
+
+test("claude-cli: лимит исчерпан (429) — ожидание, а не сбой: broken нет, лимиты запомнены", async () => {
+  const out = [
+    JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected" } }),
+    JSON.stringify({
+      type: "result",
+      subtype: "success",
+      is_error: true,
+      result: "You've hit your weekly limit",
+    }),
+  ].join("\n");
+  let n = 0;
+  const run: CliRun = async () => {
+    n++;
+    return { code: 1, stdout: out, stderr: "" };
+  };
+  const cli = createClaudeCli(CLI_DEFAULTS, null, {}, run, () => NOW);
+  const res = await cli.allowed();
+  assert.equal(res.ok, false);
+  assert.equal(res.broken, undefined);
+  assert.match(res.why, /лимит подписки исчерпан: .*weekly limit/);
+  assert.match((await cli.allowed()).why, /статус rejected/);
+  assert.equal(n, 1, "вторая проба не нужна");
+  await assert.rejects(cli.ask("sonnet", "s", "u"), LimitReached);
 });
 
 test("claude-cli: проба упала — отказ с причиной, а не исключение", async () => {
@@ -265,6 +295,7 @@ test("claude-cli: проба упала — отказ с причиной, а �
   const cli = createClaudeCli(CLI_DEFAULTS, null, {}, run, () => NOW);
   const res = await cli.allowed();
   assert.equal(res.ok, false);
+  assert.equal(res.broken, true);
   assert.match(res.why, /проба подписки не удалась: .*нет result; код 1; stderr: Invalid API key/);
 });
 
