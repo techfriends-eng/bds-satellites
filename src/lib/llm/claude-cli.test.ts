@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  LimitReached,
   spawnRun,
   CLI_DEFAULTS,
   createClaudeCli,
@@ -203,9 +204,9 @@ test("claude-cli: успешный ответ без события лимито
 test("claude-cli: проба при пустых сведениях, лимиты в файл, вызов изолирован", async () => {
   const dir = mkdtempSync(join(tmpdir(), "sat-cli-test-"));
   const file = join(dir, "claude-limits.json");
-  const calls: { args: string[]; input: string; cwd: string }[] = [];
-  const run: CliRun = async (args, input, { cwd }) => {
-    calls.push({ args, input, cwd });
+  const calls: { args: string[]; input: string; cwd: string; max?: string }[] = [];
+  const run: CliRun = async (args, input, { cwd, env }) => {
+    calls.push({ args, input, cwd, max: env.CLAUDE_CODE_MAX_OUTPUT_TOKENS });
     return { code: 0, stdout: stream({ five: 0.1, week: 0.1 }), stderr: "" };
   };
   let now = NOW;
@@ -217,13 +218,15 @@ test("claude-cli: проба при пустых сведениях, лимит�
   // Свежие сведения — без пробы
   await cli.allowed();
   assert.equal(calls.length, 1);
-  const r = await cli.ask("sonnet", "система", "вопрос", "medium");
+  const r = await cli.ask("sonnet", "система", "вопрос", "medium", 64_000);
   assert.equal(r.text, "ответ");
   const a = calls[1].args;
   for (const flag of ["--tools", "--setting-sources"]) assert.equal(a[a.indexOf(flag) + 1], "");
   assert.ok(a.includes("--no-session-persistence"));
   assert.equal(a[a.indexOf("--effort") + 1], "medium");
   assert.equal(calls[1].input, "вопрос");
+  assert.equal(calls[1].max, "64000", "статья длиннее умолчания CLI (32 000 с рассуждением)");
+  assert.equal(calls[0].max, undefined, "пробе потолок не нужен");
   // Новый процесс читает файл: проба не нужна, пока сведения моложе 15 мин
   now += 10 * 60;
   const again = createClaudeCli(CLI_DEFAULTS, file, {}, run, () => now);
@@ -234,11 +237,65 @@ test("claude-cli: проба при пустых сведениях, лимит�
   assert.equal(calls.length, 3, "устарело — проба");
 });
 
+test("parseStream: CLI продолжил обрезанный ответ — весь текст и truncated, а не последний кусок", () => {
+  const part = (id: string, text: string) =>
+    JSON.stringify({ type: "assistant", message: { id, content: [{ type: "text", text }] } });
+  const more = JSON.stringify({ type: "user", message: { role: "user", content: [] } });
+  const res = JSON.stringify({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    result: "конец",
+    stop_reason: "end_turn",
+  });
+  const cut = parseStream(
+    [part("a", "начало "), more, part("b", "конец"), res].join("\n"),
+    "sonnet",
+    NOW,
+  );
+  assert.equal(cut.truncated, true);
+  assert.equal(cut.text, "начало конец");
+  // Одно сообщение несколькими событиями (рассуждение, потом текст) — целый ответ.
+  const whole = parseStream(
+    [part("retry", ""), part("a", ""), part("a", "конец"), res].join("\n"),
+    "sonnet",
+    NOW,
+  );
+  assert.equal(whole.truncated, false);
+  assert.equal(whole.text, "конец");
+});
+
+test("claude-cli: лимит исчерпан (429) — ожидание, а не сбой: broken нет, лимиты запомнены", async () => {
+  const out = [
+    JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected" } }),
+    JSON.stringify({
+      type: "result",
+      subtype: "success",
+      is_error: true,
+      result: "You've hit your weekly limit",
+    }),
+  ].join("\n");
+  let n = 0;
+  const run: CliRun = async () => {
+    n++;
+    return { code: 1, stdout: out, stderr: "" };
+  };
+  const cli = createClaudeCli(CLI_DEFAULTS, null, {}, run, () => NOW);
+  const res = await cli.allowed();
+  assert.equal(res.ok, false);
+  assert.equal(res.broken, undefined);
+  assert.match(res.why, /лимит подписки исчерпан: .*weekly limit/);
+  assert.match((await cli.allowed()).why, /статус rejected/);
+  assert.equal(n, 1, "вторая проба не нужна");
+  await assert.rejects(cli.ask("sonnet", "s", "u"), LimitReached);
+});
+
 test("claude-cli: проба упала — отказ с причиной, а не исключение", async () => {
   const run: CliRun = async () => ({ code: 1, stdout: "", stderr: "Invalid API key\n" });
   const cli = createClaudeCli(CLI_DEFAULTS, null, {}, run, () => NOW);
   const res = await cli.allowed();
   assert.equal(res.ok, false);
+  assert.equal(res.broken, true);
   assert.match(res.why, /проба подписки не удалась: .*нет result; код 1; stderr: Invalid API key/);
 });
 

@@ -10,7 +10,7 @@ import {
 } from "@techfriends-eng/toolkit/llm";
 import { parseSiteConfig } from "../config/site.ts";
 import { openState } from "../store/db.ts";
-import type { ClaudeCli } from "./claude-cli.ts";
+import { LimitReached, type ClaudeCli } from "./claude-cli.ts";
 import {
   BudgetExceeded,
   CACHE_BREAK,
@@ -191,12 +191,12 @@ llm:
   maxCostPerRunUsd: 5
 `);
 
-function fakeCli(gate: { ok: boolean; why: string }, fail = false) {
-  const asks: { alias: string; effort?: string }[] = [];
+function fakeCli(gate: { ok: boolean; why: string; broken?: boolean }, fail = false) {
+  const asks: { alias: string; effort?: string; maxTokens?: number }[] = [];
   const cli = {
     allowed: async () => gate,
-    ask: async (alias: string, _s: string, _u: string, effort?: string) => {
-      asks.push({ alias, effort });
+    ask: async (alias: string, _s: string, _u: string, effort?: string, maxTokens?: number) => {
+      asks.push({ alias, effort, maxTokens });
       if (fail) throw new Error("claude-cli: сбой");
       return {
         text: "по подписке",
@@ -252,7 +252,7 @@ test("откат: подписка свободна — claude-cli, cost 0, prov
   const llm = createLlm(db, multi, chat, ledger, cli);
   assert.equal(await llm.ask("review", "s", "u", 100, 3), "по подписке");
   await llm.flush();
-  assert.deepEqual(asks, [{ alias: "sonnet", effort: "medium" }]);
+  assert.deepEqual(asks, [{ alias: "sonnet", effort: "medium", maxTokens: 100 }]);
   assert.equal(seen.length, 0);
   assert.equal(llm.spent(), 0);
   assert.deepEqual(rows[0].slice(1, 4), ["review", "claude-sonnet-5-5", "claude-cli"]);
@@ -324,6 +324,44 @@ test("подписка занята, платного отката нет — п
     broken.ask("review", "s", "u", 100),
     (e: Error) => !(e instanceof BudgetExceeded) && /claude-cli: сбой/.test(e.message),
   );
+});
+
+test("подписка недоступна (проба упала) — потолок с другой причиной: сторож не примет её за ожидание", async () => {
+  const only = parseSiteConfig(multi_yaml("review: claude-cli:sonnet"));
+  const { cli } = fakeCli({ ok: false, why: "проба подписки не удалась: 401", broken: true });
+  const llm = createLlm(openState(":memory:"), only, fakeChat([]).chat, undefined, cli);
+  await assert.rejects(
+    llm.ask("review", "s", "u", 100),
+    (e: Error) =>
+      e instanceof BudgetExceeded && /^подписка Claude недоступна: проба/.test(e.message),
+  );
+});
+
+test("лимит кончился на самом вызове — «занята», а не ошибка темы", async () => {
+  const only = parseSiteConfig(multi_yaml("review: claude-cli:sonnet"));
+  const cli = {
+    allowed: async () => ({ ok: true, why: "" }),
+    ask: async () => {
+      throw new LimitReached("claude-cli: weekly limit", { status: "rejected", at: 0 });
+    },
+  } satisfies ClaudeCli;
+  const llm = createLlm(openState(":memory:"), only, fakeChat([]).chat, undefined, cli);
+  await assert.rejects(
+    llm.ask("review", "s", "u", 100),
+    (e: Error) => e instanceof BudgetExceeded && /^подписка Claude занята: /.test(e.message),
+  );
+});
+
+test("потолок расхода исчерпан: подписка работает, платная модель нет", async () => {
+  const mixed = parseSiteConfig(multi_yaml("review: claude-cli:sonnet, write: m-flash"));
+  const { chat, seen } = fakeChat([]);
+  const { cli } = fakeCli({ ok: true, why: "" });
+  const llm = createLlm(openState(":memory:"), mixed, chat, undefined, cli);
+  llm.charge("image", "m", 1000);
+  assert.ok(llm.exhausted());
+  assert.equal(await llm.ask("review", "s", "u", 100), "по подписке");
+  await assert.rejects(llm.ask("write", "s", "u", 100), /потолок прогона/);
+  assert.equal(seen.length, 0);
 });
 
 /** Чат: по коду на вызов — ошибка ChatHttpError, null — ответ «ok». */

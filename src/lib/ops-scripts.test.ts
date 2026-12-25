@@ -158,19 +158,45 @@ echo дальше`,
 
 const SAT_ROWS = `case "$*" in
   *"distinct on"*) printf 'kafka|2026-12-23 10:00|\\nspark|2026-12-23 10:00|нет сети\\n' ;;
-  *"from sat.runs"*) printf 'kafka|3\\nspark|51\\n' ;;
+  *"from sat.runs"*) printf 'kafka|3|3\\nspark|51|200\\n' ;;
   *"select 1"*) echo 1 ;;`;
 
 test("сторож sat: возраст прогонов, последняя ошибка и застрявшие черновики", () => {
   assert.deepEqual(satChecks(`${SAT_ROWS}\n  *) echo 4 ;;\nesac`), [
     "sat_db|ok|база sat отвечает",
+    "sat_wait:kafka|ok|3 ч без такта, прошедшего до конца",
     "sat_run:kafka|ok|3 ч назад",
+    "sat_wait:spark|warn|200 ч без такта, прошедшего до конца",
     "sat_run:spark|crit|51 ч назад",
     "sat_last:kafka|ok|последний прогон 2026-12-23 10:00 без ошибки",
     "sat_last:spark|warn|последний прогон 2026-12-23 10:00 с ошибкой: нет сети",
     "sat_stuck|warn|4 черновиков без прохода проверок > 14 сут",
     "дальше",
   ]);
+});
+
+test("сторож sat: такт ждёт подписку — не тревога, возраст прогона его учитывает", () => {
+  const rows = satChecks(`case "$*" in
+  *"distinct on"*) printf 'kafka|2026-12-29 10:00|подписка Claude занята: неделя занята на 50 %%, равномерный темп 40 %%\\nspark|2026-12-29 10:00|подписка Claude недоступна: проба подписки не удалась: 401\\n' ;;
+  *"error is null or error like 'подписка Claude занята:%'"*) printf 'kafka|3|200\\nspark|3|\\n' ;;
+  *) echo 0 ;;
+esac`);
+  assert.ok(rows.includes("sat_run:kafka|ok|3 ч назад"));
+  assert.ok(
+    rows.includes("sat_wait:kafka|warn|200 ч без такта, прошедшего до конца"),
+    "ждёт долго",
+  );
+  assert.ok(rows.includes("sat_wait:spark|crit|? ч без такта, прошедшего до конца"));
+  assert.ok(
+    rows.some((r) => r.startsWith("sat_last:spark|warn|")),
+    "токен просрочен — тревога",
+  );
+  assert.ok(
+    rows.includes(
+      "sat_last:kafka|ok|последний прогон 2026-12-29 10:00 ждёт такта: подписка Claude занята: неделя занята на 50 %, равномерный темп 40 %",
+    ),
+    rows.join("\n"),
+  );
 });
 
 test("сторож sat: база зависла или отказала на любом запросе — sat_db crit, остальные проверки идут", () => {

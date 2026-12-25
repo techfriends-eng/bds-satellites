@@ -8,7 +8,7 @@ import type {
 } from "@techfriends-eng/toolkit/llm";
 import type { SiteConfig } from "../config/site.ts";
 import { nowIso, type Db } from "../store/db.ts";
-import type { ClaudeCli } from "./claude-cli.ts";
+import { LimitReached, type ClaudeCli } from "./claude-cli.ts";
 
 /**
  * Вызов модели для этапов конвейера поверх toolkit/llm completeDetailed: журнал расхода в llm_calls,
@@ -97,7 +97,14 @@ export function parseModel(spec: string): ModelSpec {
 
 export class BudgetExceeded extends Error {}
 /** Подписка Claude отказала по лимитам (не сбой модели): последняя в списке этапа — стоп, как потолок. */
-export class SubscriptionBusy extends Error {}
+export class SubscriptionBusy extends Error {
+  /** Не лимит, а сбой пробы: само не пройдёт. */
+  readonly broken: boolean;
+  constructor(message: string, broken = false) {
+    super(message);
+    this.broken = broken;
+  }
+}
 export class Truncated extends Error {
   readonly text: string;
   constructor(stage: string, maxTokens: number, text: string) {
@@ -221,15 +228,16 @@ export function createLlm(
       const models = variant ? ab!.variants[variant] : cfg.llm.models[stage];
       if (!models?.length) throw new Error(`llm.models.${stage} не задан в конфиге сайта`);
       let lastErr: Error | undefined;
+      let ceiling: string | null = null;
       for (const [i, spec] of models.entries()) {
-        const ceiling = over();
-        if (ceiling) throw new BudgetExceeded(ceiling);
         const next = models[i + 1] ? `, дальше ${models[i + 1]}` : "";
         try {
           const m = parseModel(spec);
           if (m.provider === "claude-cli")
-            return await viaCli(m.id, stage, system, user, candidateId, variant);
-          if (noCredits) continue;
+            return await viaCli(m.id, stage, system, user, maxTokens, candidateId, variant);
+          // Потолок расхода держит только платные вызовы: подписка денег не тратит.
+          ceiling = over() ?? noCredits;
+          if (ceiling) continue;
           return await viaOpenRouter(m.id, stage, system, user, maxTokens, candidateId, variant);
         } catch (err) {
           if (err instanceof Truncated || err instanceof BudgetExceeded) throw err;
@@ -240,11 +248,15 @@ export function createLlm(
           console.error(`${stage}: ${spec} — ${lastErr.message}${next}`);
         }
       }
-      if (noCredits) throw new BudgetExceeded(noCredits);
+      ceiling ??= noCredits;
+      if (ceiling) throw new BudgetExceeded(ceiling);
       // Список этапа кончился на занятой подписке (в конфиге нет платного отката, решение автора
       // 2026-12-04): тема не проваливается, а ждёт следующего такта; готовое уходит в WP.
       if (lastErr instanceof SubscriptionBusy)
-        throw new BudgetExceeded(`подписка Claude занята: ${lastErr.message}`);
+        // «занята» — ожидание, сторож молчит; «недоступна» (токен, CLI) — тревога (ops/checks.d).
+        throw new BudgetExceeded(
+          `подписка Claude ${lastErr.broken ? "недоступна" : "занята"}: ${lastErr.message}`,
+        );
       throw lastErr ?? new Error(`${stage}: ни одна модель не ответила`);
     },
   };
@@ -302,20 +314,27 @@ export function createLlm(
     stage: Stage,
     system: string,
     user: string | ChatContentPart[],
+    maxTokens: number,
     candidateId: number | undefined,
     variant: string | null,
   ): Promise<string> {
     if (!cli) throw new Error("бэкенд claude-cli не подключён");
     if (typeof user !== "string") throw new Error("claude-cli принимает только текст");
     const gate = await cli.allowed();
-    if (!gate.ok) throw new SubscriptionBusy(gate.why);
+    if (!gate.ok) throw new SubscriptionBusy(gate.why, gate.broken);
     const effort = cfg.llm.reasoning[stage]?.effort;
-    const res = await cli.ask(
-      alias,
-      system,
-      dropCacheBreak(user),
-      typeof effort === "string" ? effort : undefined,
-    );
+    const res = await cli
+      .ask(
+        alias,
+        system,
+        dropCacheBreak(user),
+        typeof effort === "string" ? effort : undefined,
+        maxTokens,
+      )
+      .catch((err: unknown) => {
+        // Лимит кончился на самом вызове: ждать, как и до него.
+        throw err instanceof LimitReached ? new SubscriptionBusy(err.message) : err;
+      });
     const u = res.usage;
     log.run(
       nowIso(),
@@ -337,7 +356,7 @@ export function createLlm(
       usage: u,
       ok: !res.truncated,
     });
-    if (res.truncated) throw new Truncated(stage, 0, res.text);
+    if (res.truncated) throw new Truncated(stage, maxTokens, res.text);
     return res.text;
   }
 }

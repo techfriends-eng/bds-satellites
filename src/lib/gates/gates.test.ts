@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -18,6 +18,7 @@ import {
   issuesOf,
   REWORK_ISSUE,
   reviseOnce,
+  revisionsDone,
   rework,
   selfDismissed,
   type GateDeps,
@@ -563,6 +564,33 @@ test("правка сломала код: число платных вызово
   assert.equal(st.status, "run_failed", "потолок правок выбран, но упал стенд: тема не снята");
   revised.run();
   assert.equal(fixesLeft(db, cfg, 5), cfg.stand.maxFixes * 3, "новая правка даёт новые починки");
+});
+
+test("последняя правка прервалась на повторе: тема не снимается, правку доделает такт, но не без конца", async () => {
+  const { db, dir, d, draft } = await withoutRunSh("");
+  const add = db.prepare(
+    "INSERT INTO llm_calls (at, stage, model, candidate_id) VALUES ('x', 'revise', 'm', 5)",
+  );
+  for (let i = 0; i < cfg.gates.maxRevisionsTotal - 1; i++) add.run();
+  let calls = 0;
+  d.llm.ask = async () => {
+    if (++calls % 2 === 0) throw new BudgetExceeded("подписка Claude занята: неделя");
+    add.run();
+    return "не пары замен";
+  };
+  const journal = { stats: {} as Record<string, unknown> };
+  const status = () =>
+    (db.prepare("SELECT status FROM candidates WHERE id = 5").get() as { status: string }).status;
+  await assert.rejects(finish(d, draft, "s1"), BudgetExceeded);
+  sweepExhausted({ db, cfg, ids: [], journal });
+  assert.equal(status(), "gate_failed", "потолок выбран оборванной правкой");
+  assert.ok(existsSync(join(dir, ".work", "revise.cut")));
+  for (let i = 0; i < 5 && status() !== "rejected"; i++) {
+    await assert.rejects(finish(d, draft, "s1"), BudgetExceeded);
+    sweepExhausted({ db, cfg, ids: [], journal });
+  }
+  assert.equal(status(), "rejected");
+  assert.equal(revisionsDone(db, 5), cfg.gates.maxRevisionsTotal + 2);
 });
 
 test("черновик без run.sh с выбранным потолком правок снимается: чинить на стенде нечего", async () => {

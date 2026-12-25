@@ -19,6 +19,7 @@ import {
   revisionsDone,
   rework,
   slugOf,
+  reviseCut,
   standFailed,
   type GateDeps,
 } from "./gates/run.ts";
@@ -311,6 +312,7 @@ export function dropExhausted(
     | { dir: string }
     | undefined;
   if (draft && standFailed(draft.dir)) return;
+  if (draft && reviseCut(db, cfg, draft, id)) return; // последняя правка прервалась, её доделает такт
   const reason = `проверки не пройдены за ${done} правок, тема снята`;
   db.prepare("UPDATE candidates SET status = 'rejected', score_reason = ? WHERE id = ?").run(
     reason,
