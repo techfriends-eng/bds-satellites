@@ -228,7 +228,7 @@ export function createLlm(
         try {
           const m = parseModel(spec);
           if (m.provider === "claude-cli")
-            return await viaCli(m.id, stage, system, user, candidateId, variant);
+            return await viaCli(m.id, stage, system, user, maxTokens, candidateId, variant);
           if (noCredits) continue;
           return await viaOpenRouter(m.id, stage, system, user, maxTokens, candidateId, variant);
         } catch (err) {
@@ -302,6 +302,7 @@ export function createLlm(
     stage: Stage,
     system: string,
     user: string | ChatContentPart[],
+    maxTokens: number,
     candidateId: number | undefined,
     variant: string | null,
   ): Promise<string> {
@@ -315,6 +316,7 @@ export function createLlm(
       system,
       dropCacheBreak(user),
       typeof effort === "string" ? effort : undefined,
+      maxTokens,
     );
     const u = res.usage;
     log.run(
@@ -337,7 +339,7 @@ export function createLlm(
       usage: u,
       ok: !res.truncated,
     });
-    if (res.truncated) throw new Truncated(stage, 0, res.text);
+    if (res.truncated) throw new Truncated(stage, maxTokens, res.text);
     return res.text;
   }
 }

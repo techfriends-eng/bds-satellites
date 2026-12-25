@@ -203,9 +203,9 @@ test("claude-cli: успешный ответ без события лимито
 test("claude-cli: проба при пустых сведениях, лимиты в файл, вызов изолирован", async () => {
   const dir = mkdtempSync(join(tmpdir(), "sat-cli-test-"));
   const file = join(dir, "claude-limits.json");
-  const calls: { args: string[]; input: string; cwd: string }[] = [];
-  const run: CliRun = async (args, input, { cwd }) => {
-    calls.push({ args, input, cwd });
+  const calls: { args: string[]; input: string; cwd: string; max?: string }[] = [];
+  const run: CliRun = async (args, input, { cwd, env }) => {
+    calls.push({ args, input, cwd, max: env.CLAUDE_CODE_MAX_OUTPUT_TOKENS });
     return { code: 0, stdout: stream({ five: 0.1, week: 0.1 }), stderr: "" };
   };
   let now = NOW;
@@ -217,13 +217,15 @@ test("claude-cli: проба при пустых сведениях, лимит�
   // Свежие сведения — без пробы
   await cli.allowed();
   assert.equal(calls.length, 1);
-  const r = await cli.ask("sonnet", "система", "вопрос", "medium");
+  const r = await cli.ask("sonnet", "система", "вопрос", "medium", 64_000);
   assert.equal(r.text, "ответ");
   const a = calls[1].args;
   for (const flag of ["--tools", "--setting-sources"]) assert.equal(a[a.indexOf(flag) + 1], "");
   assert.ok(a.includes("--no-session-persistence"));
   assert.equal(a[a.indexOf("--effort") + 1], "medium");
   assert.equal(calls[1].input, "вопрос");
+  assert.equal(calls[1].max, "64000", "статья длиннее умолчания CLI (32 000 с рассуждением)");
+  assert.equal(calls[0].max, undefined, "пробе потолок не нужен");
   // Новый процесс читает файл: проба не нужна, пока сведения моложе 15 мин
   now += 10 * 60;
   const again = createClaudeCli(CLI_DEFAULTS, file, {}, run, () => now);

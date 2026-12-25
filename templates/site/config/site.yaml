@@ -31,15 +31,15 @@ select:
   bdsPerRun: 3
 
 llm:
-  # Модель — строкой или списком с откатом по порядку: openrouter:<id> (или просто id), claude-cli:<alias>
-  # (подписка Claude, RUNBOOK пакета §4), например review: [claude-cli:sonnet, anthropic/claude-sonnet-5.5].
+  # Модель — строкой или списком с откатом по порядку: claude-cli:<alias> (подписка Claude, RUNBOOK пакета §4) или
+  # openrouter:<id> (или просто id). Текст только по подписке: занята — тема ждёт такта (ADR 0002, 2026-12-25).
   models:
-    select: anthropic/claude-haiku-5.5
-    plan: anthropic/claude-sonnet-5.5
-    write: anthropic/claude-sonnet-5.5
-    fix: anthropic/claude-sonnet-5.5
-    review: anthropic/claude-sonnet-5.5
-    revise: anthropic/claude-sonnet-5.5
+    select: claude-cli:haiku
+    plan: claude-cli:sonnet
+    write: claude-cli:sonnet
+    fix: claude-cli:sonnet
+    review: claude-cli:sonnet
+    revise: claude-cli:sonnet
     image: google/gemini-2.5-flash-image
     # Видео YouTube по ссылке, только OpenRouter (Gemini смотрит звук и экран).
     video: google/gemini-2.5-flash
@@ -51,13 +51,14 @@ llm:
     fix: { effort: medium }
     review: { effort: medium }
     revise: { effort: medium }
-  maxCostPerRunUsd: 3
+  # Платные остались только превью и видео.
+  maxCostPerRunUsd: 1
   # Потолок недели сайта (с 00:00 МСК schedule.day) для тактов; без ключа равен maxCostPerRunUsd.
-  maxCostPerWeekUsd: 3
+  maxCostPerWeekUsd: 1
   # Очередь на подписку: сколько черновиков ждут стенда, сверки, проверки и правки, прежде чем draft
   # перестанет брать новые темы. 0 или без ключа — без предела. Нужна, когда у review/revise нет
   # платного отката: подписка занята — этап ждёт, а не уходит в OpenRouter.
-  # queueMax: 6
+  queueMax: 6
 
 stand:
   base: /var/lib/bds-sat-__SITE__/runs

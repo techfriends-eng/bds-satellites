@@ -192,11 +192,11 @@ llm:
 `);
 
 function fakeCli(gate: { ok: boolean; why: string }, fail = false) {
-  const asks: { alias: string; effort?: string }[] = [];
+  const asks: { alias: string; effort?: string; maxTokens?: number }[] = [];
   const cli = {
     allowed: async () => gate,
-    ask: async (alias: string, _s: string, _u: string, effort?: string) => {
-      asks.push({ alias, effort });
+    ask: async (alias: string, _s: string, _u: string, effort?: string, maxTokens?: number) => {
+      asks.push({ alias, effort, maxTokens });
       if (fail) throw new Error("claude-cli: сбой");
       return {
         text: "по подписке",
@@ -252,7 +252,7 @@ test("откат: подписка свободна — claude-cli, cost 0, prov
   const llm = createLlm(db, multi, chat, ledger, cli);
   assert.equal(await llm.ask("review", "s", "u", 100, 3), "по подписке");
   await llm.flush();
-  assert.deepEqual(asks, [{ alias: "sonnet", effort: "medium" }]);
+  assert.deepEqual(asks, [{ alias: "sonnet", effort: "medium", maxTokens: 100 }]);
   assert.equal(seen.length, 0);
   assert.equal(llm.spent(), 0);
   assert.deepEqual(rows[0].slice(1, 4), ["review", "claude-sonnet-5-5", "claude-cli"]);

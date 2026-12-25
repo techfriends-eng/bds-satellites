@@ -62,6 +62,8 @@ export const CLI_DEFAULTS: CliOptions = {
 
 const WEEK = 7 * 24 * 3600;
 const KILL_GRACE_MS = 10_000;
+/** Статья — до 64 000 токенов вместе с рассуждением; в 10 минут самые длинные ответы укладывались впритык. */
+const ASK_TIMEOUT_MS = 20 * 60_000;
 
 export const spawnRun: CliRun = (args, input, { cwd, timeoutMs, env }) =>
   new Promise((resolve, reject) => {
@@ -228,7 +230,14 @@ export function subscriptionAllows(
 export type ClaudeCli = {
   /** Решение по подписке; при устаревших сведениях сначала проба. */
   allowed(): Promise<{ ok: boolean; why: string }>;
-  ask(alias: string, system: string, user: string, effort?: string): Promise<CliResult>;
+  /** `maxTokens` — потолок ответа вместе с рассуждением; без него действует умолчание CLI для модели. */
+  ask(
+    alias: string,
+    system: string,
+    user: string,
+    effort?: string,
+    maxTokens?: number,
+  ): Promise<CliResult>;
 };
 
 /**
@@ -268,6 +277,7 @@ export function createClaudeCli(
     user: string,
     effort: string | undefined,
     timeoutMs: number,
+    maxTokens?: number,
   ): Promise<CliResult> {
     const dir = mkdtempSync(join(tmpdir(), "sat-claude-"));
     try {
@@ -289,7 +299,11 @@ export function createClaudeCli(
         "--verbose",
         ...(effort ? ["--effort", effort] : []),
       ];
-      const r = await run(args, user, { cwd: dir, timeoutMs, env });
+      const r = await run(args, user, {
+        cwd: dir,
+        timeoutMs,
+        env: maxTokens ? { ...env, CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(maxTokens) } : env,
+      });
       let res: CliResult;
       try {
         res = parseStream(r.stdout, alias, clock());
@@ -322,6 +336,7 @@ export function createClaudeCli(
       }
       return subscriptionAllows(limits, clock(), opts);
     },
-    ask: (alias, system, user, effort) => call(alias, system, user, effort, 600_000),
+    ask: (alias, system, user, effort, maxTokens) =>
+      call(alias, system, user, effort, ASK_TIMEOUT_MS, maxTokens),
   };
 }
