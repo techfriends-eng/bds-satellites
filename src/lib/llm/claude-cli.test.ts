@@ -236,6 +236,30 @@ test("claude-cli: проба при пустых сведениях, лимит�
   assert.equal(calls.length, 3, "устарело — проба");
 });
 
+test("parseStream: CLI продолжил обрезанный ответ — весь текст и truncated, а не последний кусок", () => {
+  const part = (id: string, text: string) =>
+    JSON.stringify({ type: "assistant", message: { id, content: [{ type: "text", text }] } });
+  const more = JSON.stringify({ type: "user", message: { role: "user", content: [] } });
+  const res = JSON.stringify({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    result: "конец",
+    stop_reason: "end_turn",
+  });
+  const cut = parseStream(
+    [part("a", "начало "), more, part("b", "конец"), res].join("\n"),
+    "sonnet",
+    NOW,
+  );
+  assert.equal(cut.truncated, true);
+  assert.equal(cut.text, "начало конец");
+  // Одно сообщение несколькими событиями (рассуждение, потом текст) — целый ответ.
+  const whole = parseStream([part("a", ""), part("a", "конец"), res].join("\n"), "sonnet", NOW);
+  assert.equal(whole.truncated, false);
+  assert.equal(whole.text, "конец");
+});
+
 test("claude-cli: проба упала — отказ с причиной, а не исключение", async () => {
   const run: CliRun = async () => ({ code: 1, stdout: "", stderr: "Invalid API key\n" });
   const cli = createClaudeCli(CLI_DEFAULTS, null, {}, run, () => NOW);

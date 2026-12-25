@@ -62,7 +62,12 @@ export const CLI_DEFAULTS: CliOptions = {
 
 const WEEK = 7 * 24 * 3600;
 const KILL_GRACE_MS = 10_000;
-/** Статья — до 64 000 токенов вместе с рассуждением; в 10 минут самые длинные ответы укладывались впритык. */
+/**
+ * Потолок ответа не ниже этого: статья с рассуждением занимает до 50 000 токенов, а на обрыве CLI сам просит
+ * продолжить и тратит подписку ещё раз. Токены подписки отдельно не оплачиваются, занижать потолок незачем.
+ */
+const MIN_OUTPUT_TOKENS = 64_000;
+/** На 64 000 токенов 10 минут — впритык. */
 const ASK_TIMEOUT_MS = 20 * 60_000;
 
 export const spawnRun: CliRun = (args, input, { cwd, timeoutMs, env }) =>
@@ -145,6 +150,10 @@ export function worstStatus(a: string | undefined, b: string): string {
 export function parseStream(stdout: string, alias: string, now: number): CliResult {
   let limits: Limits | undefined;
   let result: Record<string, unknown> | undefined;
+  // Ответ упёрся в потолок — CLI сам пишет модели «продолжай» (событие user) и в result кладёт только
+  // последний кусок. Инструментов у вызова нет, поэтому любое событие user или второе сообщение — обрыв.
+  const parts = new Map<string, string>();
+  let continued = false;
   for (const line of stdout.split("\n")) {
     if (!line.trim().startsWith("{")) continue;
     let ev: Record<string, unknown>;
@@ -171,7 +180,12 @@ export function parseStream(stdout: string, alias: string, now: number): CliResu
         at: now,
         raw: info,
       };
-    } else if (ev.type === "result") result = ev;
+    } else if (ev.type === "assistant") {
+      const m = (ev.message ?? {}) as { id?: string; content?: { type?: string; text?: string }[] };
+      const text = (m.content ?? []).map((c) => (c.type === "text" ? (c.text ?? "") : "")).join("");
+      parts.set(m.id ?? "", (parts.get(m.id ?? "") ?? "") + text);
+    } else if (ev.type === "user") continued = true;
+    else if (ev.type === "result") result = ev;
   }
   if (!result) throw new Error("claude-cli: в выводе нет result");
   if (result.is_error || result.subtype !== "success") {
@@ -179,10 +193,11 @@ export function parseStream(stdout: string, alias: string, now: number): CliResu
   }
   const u = (result.usage ?? {}) as Record<string, number>;
   const model = Object.keys((result.modelUsage ?? {}) as object)[0] ?? alias;
+  const cut = continued || parts.size > 1;
   return {
-    text: String(result.result ?? ""),
+    text: cut ? [...parts.values()].join("") : String(result.result ?? ""),
     model,
-    truncated: result.stop_reason === "max_tokens",
+    truncated: cut || result.stop_reason === "max_tokens",
     usage: {
       promptTokens:
         (u.input_tokens ?? 0) +
@@ -196,13 +211,12 @@ export function parseStream(stdout: string, alias: string, now: number): CliResu
   };
 }
 
+/** Решение по подписке. `broken` — не лимит, а сбой (нет CLI, просрочен токен): ждать нечего, нужен человек. */
+export type Gate = { ok: boolean; why: string; broken?: boolean };
+
 /** Можно ли тратить подписку сейчас. `why` — причина отказа по-русски, для журнала. */
-export function subscriptionAllows(
-  l: Limits | undefined,
-  now: number,
-  o: CliOptions,
-): { ok: boolean; why: string } {
-  if (!l) return { ok: false, why: "нет сведений о лимитах подписки" };
+export function subscriptionAllows(l: Limits | undefined, now: number, o: CliOptions): Gate {
+  if (!l) return { ok: false, why: "нет сведений о лимитах подписки", broken: true };
   if (l.status !== "allowed") return { ok: false, why: `подписка: статус ${l.status}` };
   const fh = l.fiveHour;
   const sd = l.sevenDay;
@@ -229,8 +243,8 @@ export function subscriptionAllows(
 
 export type ClaudeCli = {
   /** Решение по подписке; при устаревших сведениях сначала проба. */
-  allowed(): Promise<{ ok: boolean; why: string }>;
-  /** `maxTokens` — потолок ответа вместе с рассуждением; без него действует умолчание CLI для модели. */
+  allowed(): Promise<Gate>;
+  /** `maxTokens` — потолок ответа вместе с рассуждением (не ниже 64 000); без него — умолчание CLI для модели. */
   ask(
     alias: string,
     system: string,
@@ -302,7 +316,12 @@ export function createClaudeCli(
       const r = await run(args, user, {
         cwd: dir,
         timeoutMs,
-        env: maxTokens ? { ...env, CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(maxTokens) } : env,
+        env: maxTokens
+          ? {
+              ...env,
+              CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(Math.max(maxTokens, MIN_OUTPUT_TOKENS)),
+            }
+          : env,
       });
       let res: CliResult;
       try {
@@ -331,7 +350,11 @@ export function createClaudeCli(
         try {
           await call(opts.probeModel, "Ответь одним словом: ok", "ok", undefined, 120_000);
         } catch (err) {
-          return { ok: false, why: `проба подписки не удалась: ${(err as Error).message}` };
+          return {
+            ok: false,
+            why: `проба подписки не удалась: ${(err as Error).message}`,
+            broken: true,
+          };
         }
       }
       return subscriptionAllows(limits, clock(), opts);

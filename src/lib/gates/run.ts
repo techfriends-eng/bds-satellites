@@ -340,7 +340,14 @@ export async function reviseOnce(
   // один повтор с прямым замечанием. Пары повтора снова применяются к исходной статье.
   for (let attempt = 0; attempt < 2; attempt++) {
     const u = problem ? `${user}\n\n${JSON.stringify([problem], null, 1)}` : user;
-    const answer = await deps.llm.ask("revise", system, u, ARTICLE_MAX_TOKENS, draft.candidate_id);
+    let answer: string;
+    try {
+      answer = await deps.llm.ask("revise", system, u, ARTICLE_MAX_TOKENS, draft.candidate_id);
+    } catch (err) {
+      // Первая попытка уже в счётчике правок, а повтор не состоялся: тему нельзя снять как исчерпанную.
+      if (attempt > 0) writeFileSync(join(paths.work, REVISE_CUT), "");
+      throw err;
+    }
     problem = null;
     let edits: Edit[] = [];
     try {
@@ -364,6 +371,7 @@ export async function reviseOnce(
     if (!problem) break;
     writeFileSync(join(paths.work, "revise.rejected.txt"), answer);
   }
+  rmSync(join(paths.work, REVISE_CUT), { force: true });
   if (problem) throw new Error(`правка не принята: ${problem.problem}`);
   const changed =
     after.files.size !== before.files.size ||
@@ -475,6 +483,19 @@ export function revisionsDone(db: Db, id: number): number {
   ).n;
 }
 
+const REVISE_CUT = "revise.cut";
+
+/**
+ * Правка прервалась между попытками (подписка занята, сбой CLI): её доделают сверх потолка. Не больше двух
+ * лишних вызовов: иначе тема, на которой CLI падает каждый раз, правилась бы без конца.
+ */
+export function reviseCut(db: Db, cfg: GateDeps["cfg"], draft: Pick<Draft, "dir">, id: number) {
+  return (
+    existsSync(join(draft.dir, ".work", REVISE_CUT)) &&
+    revisionsDone(db, id) < cfg.gates.maxRevisionsTotal + 2
+  );
+}
+
 /**
  * До gates.maxRevisions кругов «переписать → (прогон) → проверки» за прогон и не больше
  * gates.maxRevisionsTotal за все прогоны. true — статья прошла.
@@ -490,7 +511,8 @@ export async function finish(deps: GateDeps, draft: Draft, slug: string): Promis
   for (
     let i = 0;
     i < deps.cfg.gates.maxRevisions &&
-    revisionsDone(deps.db, draft.candidate_id) < deps.cfg.gates.maxRevisionsTotal;
+    (revisionsDone(deps.db, draft.candidate_id) < deps.cfg.gates.maxRevisionsTotal ||
+      reviseCut(deps.db, deps.cfg, draft, draft.candidate_id));
     i++
   ) {
     if (await reviseOnce(deps, draft, slug)) {

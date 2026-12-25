@@ -35,8 +35,9 @@ sat_log_hint() { # <site> <строк>
 # Все запросы заранее и до первого сбоя: пустой ответ зависшей базы выглядел бы как «застрявших статей нет».
 if ! {
   sat_runs=$(psql_sat -F'|' "
-    select site, round(extract(epoch from now() - max(finished_at)) / 3600)::int
-      from sat.runs where error is null or error like 'подписка Claude занята%' group by site order by site") &&
+    select site, round(extract(epoch from now() - max(finished_at)) / 3600)::int,
+           round(extract(epoch from now() - max(finished_at) filter (where error is null)) / 3600)::int
+      from sat.runs where error is null or error like 'подписка Claude занята:%' group by site order by site") &&
     sat_last=$(psql_sat -F'|' "
     select distinct on (site) site,
            to_char(finished_at at time zone 'Europe/Moscow', 'YYYY-MM-DD HH24:MI'),
@@ -55,8 +56,12 @@ note sat_db ok "база sat отвечает"
 # каждый пишет строку и без работы: между тактами 8 ч. warn — пропущены три такта подряд (26 ч),
 # crit — шесть, двое суток (50 ч). Строка в sat.runs пишется только в конце прогона, поэтому упавший
 # целиком прогон виден здесь только тишиной.
-while IFS='|' read -r site age_h; do
+# Такт, который ждёт подписку, — прошёл. Но в последние сутки перед недельным сбросом подписка открывается, поэтому
+# больше 8 суток подряд без такта, прошедшего до конца, — уже тревога (sat_wait).
+while IFS='|' read -r site age_h clean_h; do
   [ -n "$site" ] || continue
+  note "sat_wait:$site" "$(grade "${clean_h:-9999}" 192 336)" "${clean_h:-?} ч без такта, прошедшего до конца" \
+    "$(sat_log_hint "$site" 50)"
   note "sat_run:$site" "$(grade "$age_h" 26 50)" "${age_h} ч назад" \
     "$(sat_log_hint "$site" 50)"
 done <<<"$sat_runs"
@@ -65,8 +70,8 @@ done <<<"$sat_runs"
 # Дополняет OnFailure юнитов на auto08: смотрит журнал, поэтому видит и такт bds из cron, у которого юнита нет.
 while IFS='|' read -r site at err; do
   [ -n "$site" ] || continue
-  if [[ $err == 'подписка Claude занята'* ]]; then
-    # Не сбой: платного отката нет (ADR 0002, 2026-12-25), тема ждёт следующего такта. Долгое ожидание видно по sat_stuck.
+  if [[ $err == 'подписка Claude занята:'* ]]; then
+    # Не сбой: платного отката нет (ADR 0002, 2026-12-25), тема ждёт следующего такта. «недоступна» — сбой, ниже.
     note "sat_last:$site" ok "последний прогон $at ждёт такта: ${err:0:120}"
   elif [ -n "$err" ]; then
     note "sat_last:$site" warn "последний прогон $at с ошибкой: ${err:0:120}" \
