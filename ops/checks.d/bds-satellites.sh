@@ -36,7 +36,7 @@ sat_log_hint() { # <site> <строк>
 if ! {
   sat_runs=$(psql_sat -F'|' "
     select site, round(extract(epoch from now() - max(finished_at)) / 3600)::int
-      from sat.runs where error is null group by site order by site") &&
+      from sat.runs where error is null or error like 'подписка Claude занята%' group by site order by site") &&
     sat_last=$(psql_sat -F'|' "
     select distinct on (site) site,
            to_char(finished_at at time zone 'Europe/Moscow', 'YYYY-MM-DD HH24:MI'),
@@ -65,7 +65,10 @@ done <<<"$sat_runs"
 # Дополняет OnFailure юнитов на auto08: смотрит журнал, поэтому видит и такт bds из cron, у которого юнита нет.
 while IFS='|' read -r site at err; do
   [ -n "$site" ] || continue
-  if [ -n "$err" ]; then
+  if [[ $err == 'подписка Claude занята'* ]]; then
+    # Не сбой: платного отката нет (ADR 0002, 2026-12-25), тема ждёт следующего такта. Долгое ожидание видно по sat_stuck.
+    note "sat_last:$site" ok "последний прогон $at ждёт такта: ${err:0:120}"
+  elif [ -n "$err" ]; then
     note "sat_last:$site" warn "последний прогон $at с ошибкой: ${err:0:120}" \
       "$(sat_log_hint "$site" 80)"
   else

@@ -173,6 +173,21 @@ test("сторож sat: возраст прогонов, последняя ош
   ]);
 });
 
+test("сторож sat: такт ждёт подписку — не тревога, возраст прогона его учитывает", () => {
+  const rows = satChecks(`case "$*" in
+  *"distinct on"*) printf 'kafka|2026-12-29 10:00|подписка Claude занята: неделя занята на 50 %%, равномерный темп 40 %%\\n' ;;
+  *"error is null or error like 'подписка Claude занята%'"*) echo 'kafka|3' ;;
+  *) echo 0 ;;
+esac`);
+  assert.ok(rows.includes("sat_run:kafka|ok|3 ч назад"));
+  assert.ok(
+    rows.includes(
+      "sat_last:kafka|ok|последний прогон 2026-12-29 10:00 ждёт такта: подписка Claude занята: неделя занята на 50 %, равномерный темп 40 %",
+    ),
+    rows.join("\n"),
+  );
+});
+
 test("сторож sat: база зависла или отказала на любом запросе — sat_db crit, остальные проверки идут", () => {
   const down = ["sat_db|crit|база sat недоступна или не отвечает", "дальше"];
   assert.deepEqual(satChecks("exec sleep 60"), down);

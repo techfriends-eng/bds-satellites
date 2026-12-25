@@ -19,6 +19,8 @@
 
 - Текстовые этапы спутников идут только по подписке Claude, без платного отката в OpenRouter (решение автора 2026-12-25,
   ADR 0002). Меняется конфиг сайтов и образец `templates/site/config/site.yaml`; в OpenRouter остаются превью и видео.
+- Сторож `ops/checks.d/bds-satellites.sh`: такт, который ждёт подписку, больше не тревога и считается за удачный прогон.
+  Ставить на auto08: `sudo install -m 640 -g monitoring ops/checks.d/bds-satellites.sh /opt/monitoring/checks.d/`.
 
 ### Исправлено
 
