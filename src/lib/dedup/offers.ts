@@ -70,14 +70,10 @@ export type OfferStats = {
  * Закрыть предложения, на материал которых bigdataschool.ru уже ссылается: карточка по ним лишняя. Индекс ссылок BDS у
  * каждого сайта полный, поэтому закрываются и чужие предложения: спутник делает отбор раз в неделю, bds — каждым тактом.
  */
-async function closeTaken(
-  db: Db,
-  query: Query,
-  pending: string[],
-  stats: OfferStats,
-): Promise<void> {
+async function closeTaken(db: Db, query: Query, stats: OfferStats): Promise<void> {
+  const { rows } = (await query(OFFER_PENDING_SQL, [])) as { rows: { url_hash: string }[] };
   const linked = db.prepare("SELECT 1 FROM bds_links WHERE url_hash = ? LIMIT 1");
-  const taken = pending.filter((h) => linked.get(h));
+  const taken = rows.map((r) => r.url_hash).filter((h) => linked.get(h));
   if (!taken.length) return;
   try {
     const res = (await query(OFFER_TAKEN_SQL, [taken])) as { rows: unknown[] };
@@ -109,24 +105,23 @@ export async function syncBdsOffers(
   /** Сколько новых предложений за вызов; 0 — только сверить решения. */
   bdsPerRun = cfg.select.bdsPerRun,
 ): Promise<OfferStats> {
-  const { bdsMinRelevance, bdsMinDepth } = cfg.select;
+  const { bdsMinRelevance, bdsMinDepth, minRelevance, minDepth } = cfg.select;
   const stats: OfferStats = { offered: 0, queued: 0, pending: 0, bds: 0, returned: 0 };
-  const open = (await query(OFFER_PENDING_SQL, [])) as { rows: { url_hash: string }[] };
-  const pending = open.rows.map((r) => r.url_hash);
-  await closeTaken(db, query, pending, stats);
+  await closeTaken(db, query, stats);
   await dropHeld(db, query, stats);
-  // Тема с открытым предложением ждёт решения при любой оценке: сайт, оценивший её ниже порога предложений, иначе взял
-  // бы её в черновик, пока карточка у BDS.
+  // Спутник сверяет всё, что может взять в черновик, а не только темы от порога предложений: материал с низкой оценкой
+  // мог предложить другой сайт, и пока карточка у BDS, тема ждёт. В режиме offers черновиков нет, сверять такие незачем.
+  const drafts = cfg.mode === "offers" ? 0 : 1;
   const rows = db
     .prepare(
       `SELECT id, url_hash, url, source_id, kind, title, summary, score_relevance, score_depth, score_reason, status
          FROM candidates
         WHERE status = 'bds_offer'
            OR (status = 'new' AND ((score_relevance >= ? AND score_depth >= ?)
-                                   OR url_hash IN (SELECT value FROM json_each(?))))
+                                   OR (? AND score_relevance >= ? AND score_depth >= ?)))
         ORDER BY score_relevance + score_depth DESC, published DESC`,
     )
-    .all(bdsMinRelevance, bdsMinDepth, JSON.stringify(pending)) as Row[];
+    .all(bdsMinRelevance, bdsMinDepth, drafts, minRelevance, minDepth) as Row[];
   if (rows.length === 0) return stats;
 
   const res = (await query(OFFER_SELECT_SQL, [rows.map((r) => r.url_hash)])) as {
@@ -147,7 +142,7 @@ export async function syncBdsOffers(
   for (const r of rows) {
     const offer = known.get(r.url_hash);
     if (!offer && !(r.score_relevance >= bdsMinRelevance && r.score_depth >= bdsMinDepth)) {
-      // Ждала чужого предложения, а строку снесли руками: сама она до порога не дотягивает, предлагать её нечего.
+      // До порога предложений не дотягивает, и другой сайт её не предлагал (или строку снесли руками): обычный отбор.
       if (r.status !== "new") {
         setStatus.run("new", r.id);
         stats.returned++;
