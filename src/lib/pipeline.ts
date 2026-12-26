@@ -9,7 +9,7 @@ import pg from "pg";
 import { loadSiteConfig, type SiteConfig } from "./config/site.ts";
 import { markBds, syncBds } from "./dedup/bds.ts";
 import { markRadar, TAKEN_SQL } from "./dedup/radar.ts";
-import { syncBdsOffers } from "./dedup/offers.ts";
+import { syncBdsOffers, type OfferStats } from "./dedup/offers.ts";
 import { lint } from "./gates/checks.ts";
 import {
   align,
@@ -543,28 +543,36 @@ export async function selectStep(
   // ушло бы в черновик спутника мимо BDS. Следующий отбор повторит.
   // Режиму offers без базы делать нечего: это сбой прогона, а не тихий пропуск.
   if (!sat && ctx.cfg.mode === "offers") throw failed ?? new Error("mode offers: нет SAT_DB_URL");
-  if (sat) {
+  const { db, cfg, journal } = ctx;
+  const offers = cfg.mode === "offers";
+  // Спутник сперва только сверяет предложения и тут же берёт темы, новые предложения уходят последними: сбой базы между
+  // ними не заставит следующий такт предложить BDS ещё одну порцию. После сбоя оценки отбор повторяется каждым тактом,
+  // поэтому новых предложений нет совсем.
+  const sync = async (query: Query, limit?: number): Promise<OfferStats | null> => {
     try {
-      ctx.journal.stats.bds_offers = await syncBdsOffers(
-        ctx.db,
-        ctx.cfg,
-        sat,
-        undefined,
-        // Спутник после сбоя оценки повторяет отбор каждым тактом: новые предложения шли бы сверх лимита недели.
-        failed && ctx.cfg.mode !== "offers" ? 0 : undefined,
-      );
+      return await syncBdsOffers(db, cfg, query, undefined, limit);
     } catch (err) {
-      ctx.journal.stats.bds_offers_error = (err as Error).message.slice(0, 200);
-      if (ctx.cfg.mode === "offers") throw err;
-      if (failed) throw failed;
-      return;
+      journal.stats.bds_offers_error = (err as Error).message.slice(0, 200);
+      if (offers) throw err;
+      return null;
     }
-  }
+  };
+  const checked = sat && (await sync(sat, offers ? undefined : 0));
+  if (checked) journal.stats.bds_offers = checked;
   if (failed) throw failed;
-  if (ctx.cfg.mode === "offers") return; // черновиков нет: темы не добираются
-  const picked = await pickFree(ctx, sat);
-  if (!picked) return; // отбор не закончен, повторит следующий такт
-  ctx.journal.stats.picked = picked;
+  if (offers) return; // черновиков нет: темы не добираются
+  if (sat && !checked) return;
+  journal.stats.picked = pick(db, cfg);
+  if (sat && checked) {
+    const sent = await sync(sat);
+    if (!sent) return;
+    journal.stats.bds_offers = {
+      ...checked,
+      ...sent,
+      bds: checked.bds + sent.bds,
+      returned: checked.returned + sent.returned,
+    };
+  }
   writeFileSync(join(ctx.stateDir, SELECTED_AT), nowIso());
 }
 

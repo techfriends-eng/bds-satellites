@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { parseSiteConfig } from "../config/site.ts";
 import { markBds } from "../dedup/bds.ts";
 import { urlHash } from "../dedup/keys.ts";
-import { OFFER_INSERT_SQL, OFFER_SELECT_SQL } from "../dedup/offers.ts";
+import { OFFER_INSERT_SQL, OFFER_PENDING_SQL, OFFER_SELECT_SQL } from "../dedup/offers.ts";
 import { markRadar } from "../dedup/radar.ts";
 import { BudgetExceeded, type Llm } from "../llm/client.ts";
 import { pickFree, selectStep } from "../pipeline.ts";
@@ -144,12 +144,10 @@ test("сбой и модели, и базы: в журнале обе причи
 });
 
 /** Таблица с предложением чужого сайта: `rows` меняет тест. */
-function satWith(rows: Map<string, string>, onInsert = () => {}) {
+function satWith(rows: Map<string, string>, on: (sql: string) => void = () => {}) {
   return async (sql: string, params: unknown[]) => {
-    if (sql === OFFER_INSERT_SQL) {
-      rows.set(String(params[3]), "pending");
-      onInsert();
-    }
+    on(sql);
+    if (sql === OFFER_INSERT_SQL) rows.set(String(params[3]), "pending");
     if (sql !== OFFER_SELECT_SQL) return { rows: [] };
     return {
       rows: (params[0] as string[])
@@ -166,7 +164,9 @@ test("карточка другого сайта появилась, пока ш
     ["https://y/own", "new", 7],
   ]);
   const rows = new Map<string, string>();
-  const query = satWith(rows, () => rows.set(urlHash("https://y/low"), "pending"));
+  const query = satWith(rows, (sql) => {
+    if (sql === OFFER_PENDING_SQL) rows.set(urlHash("https://y/low"), "pending");
+  });
   const ctx = ctxOf("site", db, async () => "[]");
   await selectStep(ctx, query);
   assert.equal(status("https://y/low"), "bds_offer");
@@ -196,4 +196,32 @@ test("режим offers: тему ниже порога предложений �
     satWith(rows),
   );
   assert.equal(status("https://y/low"), "new");
+});
+
+test("база отказала посреди отбора: повтор не предлагает BDS вторую порцию сверх лимита", async () => {
+  // Сбой на каждом запросе отбора по очереди, следующий такт с живой базой доводит его до конца.
+  for (let failAt = 1; ; failAt++) {
+    const { db } = pool(
+      Array.from({ length: 6 }, (_, i) => [`https://y/${i}`, "new", 9] as [string, string, number]),
+    );
+    const rows = new Map<string, string>();
+    let n = 0;
+    let broken = false;
+    let sentBefore = 0;
+    const query = satWith(rows, () => {
+      if (++n === failAt) {
+        broken = true;
+        sentBefore = rows.size;
+        throw new Error("база");
+      }
+    });
+    const ctx = ctxOf("site", db, async () => "[]");
+    await selectStep(ctx, query);
+    if (!broken) break;
+    assert.equal(ctx.journal.stats.bds_offers_error, "база");
+    await selectStep(ctx, query);
+    // Прерваться могла только сама отправка: тогда лишними выйдут лишь уже ушедшие до сбоя.
+    assert.equal(rows.size, 2 + sentBefore);
+    assert.ok(sentBefore < 2, `сбой на запросе ${failAt}: порция уже ушла целиком`);
+  }
 });
