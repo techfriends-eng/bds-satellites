@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   sandbox:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04 # публичный репозиторий
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4

@@ -6,7 +6,7 @@ on:
 
 jobs:
   gate:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest # публичный репозиторий
     steps:
       - uses: actions/checkout@v4
         with:
