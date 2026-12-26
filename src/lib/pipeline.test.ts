@@ -131,7 +131,7 @@ test("tickSteps: новые темы только первым тактом не
   ]);
 });
 
-test("потолок правок выбран, проверки не пройдены: тема снята, взята одна замена (ADR 0004)", () => {
+test("потолок правок выбран, проверки не пройдены: тема снята, взята одна замена (ADR 0004)", async () => {
   const cfg = parseSiteConfig(`
 site: {id: kafka, domain: kafka-school.ru}\nbrand: {primary: '#2F6F73', accent: '#A9CBD4', background: '#F4F8F9', text: '#232C3D'}
 sources:
@@ -154,14 +154,14 @@ gates: {maxRevisionsTotal: 2}
     (db.prepare("SELECT status FROM candidates WHERE id = ?").get(id) as { status: string }).status;
 
   revise.run(1);
-  dropExhausted(ctx, 1); // одна правка из двух: ещё не снята
+  await dropExhausted(ctx, 1, null); // одна правка из двух: ещё не снята
   assert.equal(status(1), "gate_failed");
   revise.run(1);
   revise.run(2);
   revise.run(2);
-  dropExhausted(ctx, 2); // стенд не прошёл — не провал текста
+  await dropExhausted(ctx, 2, null); // стенд не прошёл — не провал текста
   assert.equal(status(2), "run_failed");
-  dropExhausted(ctx, 1);
+  await dropExhausted(ctx, 1, null);
   assert.equal(status(1), "rejected");
   const dropped = ctx.journal.stats.dropped as { id: number; replacement: number[] }[];
   assert.equal(dropped.length, 1);
@@ -272,7 +272,7 @@ test("статус поста берётся с сайта: вышедший п�
   );
 });
 
-test("такт снимает все темы с выбранным потолком, не только правленые в этом такте", () => {
+test("такт снимает все темы с выбранным потолком, не только правленые в этом такте", async () => {
   const cfg = parseSiteConfig(`
 site: {id: kafka, domain: kafka-school.ru}\nbrand: {primary: '#2F6F73', accent: '#A9CBD4', background: '#F4F8F9', text: '#232C3D'}
 sources:
@@ -295,7 +295,7 @@ gates: {maxRevisionsTotal: 2}
   );
   for (const id of [1, 1, 1, 2]) revise.run(id); // 1 — сверх потолка (ручной rework), 2 — ещё нет
   const journal = { stats: {} as Record<string, unknown> };
-  sweepExhausted({ db, cfg, ids: [], journal });
+  await sweepExhausted({ db, cfg, ids: [], journal }, null);
   const st = db.prepare("SELECT status FROM candidates ORDER BY id").all() as { status: string }[];
   assert.deepEqual(
     st.map((r) => r.status),

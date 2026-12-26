@@ -225,6 +225,38 @@ test("режим offers: отказ и срок снимают тему (skip bd
   assert.deepEqual(again, { offered: 0, queued: 0, pending: 0, bds: 0, returned: 0 });
 });
 
+test("пока карточка ждёт ответа, тему не берёт и сайт с оценкой ниже порога предложений", async () => {
+  const url = "https://y/a";
+  const offer = { status: "pending", offered_at: "2026-11-20" };
+  const rows: Record<string, typeof offer> = { [urlHash(url)]: offer };
+  const sat = fakeSat(rows);
+  const db = seed([
+    [url, 8, 6, "new"],
+    ["https://y/own", 8, 6, "new"],
+  ]);
+  const day = new Date("2026-11-23");
+  for (let i = 0; i < 2; i++) {
+    const stats = await syncBdsOffers(db, cfg, sat.query, day);
+    assert.deepEqual([stats.pending, stats.offered, stats.returned], [1, 0, 0]);
+    assert.equal(status(db, url), "bds_offer");
+  }
+  assert.equal(status(db, "https://y/own"), "new"); // без предложения тема идёт обычным путём
+
+  offer.status = "rejected";
+  assert.equal((await syncBdsOffers(db, cfg, sat.query, day)).returned, 1);
+  assert.equal(status(db, url), "new");
+
+  // Просроченная без ответа не держит; снесённая руками строка тоже, и нового предложения из неё не выходит.
+  offer.status = "pending";
+  assert.equal((await syncBdsOffers(db, cfg, sat.query, new Date("2026-12-20"))).returned, 0);
+  assert.equal(status(db, url), "new");
+  await syncBdsOffers(db, cfg, sat.query, day);
+  delete rows[urlHash(url)];
+  assert.equal((await syncBdsOffers(db, cfg, sat.query, day)).returned, 1);
+  assert.equal(status(db, url), "new");
+  assert.equal(sat.inserted.length, 0);
+});
+
 /** bigdataschool.ru сослался на материал: запись в индексе ссылок сайта. */
 const linkBds = (db: ReturnType<typeof openState>, url: string) =>
   db

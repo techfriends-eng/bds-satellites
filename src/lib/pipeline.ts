@@ -9,7 +9,7 @@ import pg from "pg";
 import { loadSiteConfig, type SiteConfig } from "./config/site.ts";
 import { markBds, syncBds } from "./dedup/bds.ts";
 import { markRadar, TAKEN_SQL } from "./dedup/radar.ts";
-import { syncBdsOffers } from "./dedup/offers.ts";
+import { syncBdsOffers, type OfferStats } from "./dedup/offers.ts";
 import { lint } from "./gates/checks.ts";
 import {
   align,
@@ -202,6 +202,9 @@ async function pgQuery(url: string | null): Promise<Query | null> {
   };
 }
 
+/** База `sat`; null — не настроена. */
+const satQuery = (): Promise<Query | null> => pgQuery(optionalSecret("SAT_DB_URL"));
+
 /** Черновики, что ждут шагов на подписке: стенд, сверка, проверка, правка (пока правки не кончились). */
 export function queueLength(db: Db, cfg: SiteConfig): number {
   const rows = db
@@ -292,14 +295,35 @@ export async function syncLive(
 }
 
 /**
+ * Взять темы из пула. Перед этим предложения BDS сверяются заново: карточка на материал могла появиться уже после недельного
+ * отбора или пока он шёл. Новых предложений здесь нет. База недоступна — null, без добора, как и в отборе (ADR 0005).
+ */
+export async function pickFree(
+  ctx: Pick<Ctx, "db" | "cfg"> & { journal: { stats: Record<string, unknown> } },
+  sat: Query | null,
+  limit?: number,
+): Promise<number[] | null> {
+  if (sat) {
+    try {
+      await syncBdsOffers(ctx.db, ctx.cfg, sat, undefined, 0);
+    } catch (err) {
+      ctx.journal.stats.bds_offers_error = (err as Error).message.slice(0, 200);
+      return null;
+    }
+  }
+  return pick(ctx.db, ctx.cfg, limit);
+}
+
+/**
  * Потолок правок выбран, а проверки не пройдены: тема снимается, вместо неё берётся следующая из пула
  * (ADR 0004, решение автора 21.11). Без этого черновик висел в gate_failed и ждал рук автора. Пост в WP,
  * если он не вышел, убирает в корзину `trashRejected`. Вернуть тему — `sat rework <id> --force`.
  */
-export function dropExhausted(
+export async function dropExhausted(
   ctx: Pick<Ctx, "db" | "cfg" | "ids"> & { journal: { stats: Record<string, unknown> } },
   id: number,
-): void {
+  sat: Query | null,
+): Promise<void> {
   const { db, cfg } = ctx;
   const { status } = db.prepare("SELECT status FROM candidates WHERE id = ?").get(id) as {
     status: string;
@@ -319,7 +343,11 @@ export function dropExhausted(
     id,
   );
   const list = (ctx.journal.stats.dropped ??= []) as unknown[];
-  list.push({ id, reason, replacement: ctx.ids?.length ? [] : pick(db, cfg, 1) });
+  list.push({
+    id,
+    reason,
+    replacement: ctx.ids?.length ? [] : ((await pickFree(ctx, sat, 1)) ?? []),
+  });
 }
 
 /**
@@ -327,10 +355,11 @@ export function dropExhausted(
  * таких тем уже не идёт, и они висели в gate_failed (kafka «MirrorMaker 2 и перенос позиции
  * консьюмера…», 6 правок при потолке 4, 21.11).
  */
-export function sweepExhausted(
+export async function sweepExhausted(
   ctx: Pick<Ctx, "db" | "cfg" | "ids"> & { journal: { stats: Record<string, unknown> } },
-): void {
-  for (const d of drafts(ctx.db, ["gate_failed"])) dropExhausted(ctx, d.candidate_id);
+  sat: Query | null,
+): Promise<void> {
+  for (const d of drafts(ctx.db, ["gate_failed"])) await dropExhausted(ctx, d.candidate_id, sat);
 }
 
 export type WpPostOps = {
@@ -514,26 +543,36 @@ export async function selectStep(
   // ушло бы в черновик спутника мимо BDS. Следующий отбор повторит.
   // Режиму offers без базы делать нечего: это сбой прогона, а не тихий пропуск.
   if (!sat && ctx.cfg.mode === "offers") throw failed ?? new Error("mode offers: нет SAT_DB_URL");
-  if (sat) {
+  const { db, cfg, journal } = ctx;
+  const offers = cfg.mode === "offers";
+  // Спутник сперва только сверяет предложения и тут же берёт темы, новые предложения уходят последними: сбой базы между
+  // ними не заставит следующий такт предложить BDS ещё одну порцию. После сбоя оценки отбор повторяется каждым тактом,
+  // поэтому новых предложений нет совсем.
+  const sync = async (query: Query, limit?: number): Promise<OfferStats | null> => {
     try {
-      ctx.journal.stats.bds_offers = await syncBdsOffers(
-        ctx.db,
-        ctx.cfg,
-        sat,
-        undefined,
-        // Спутник после сбоя оценки повторяет отбор каждым тактом: новые предложения шли бы сверх лимита недели.
-        failed && ctx.cfg.mode !== "offers" ? 0 : undefined,
-      );
+      return await syncBdsOffers(db, cfg, query, undefined, limit);
     } catch (err) {
-      ctx.journal.stats.bds_offers_error = (err as Error).message.slice(0, 200);
-      if (ctx.cfg.mode === "offers") throw err;
-      if (failed) throw failed;
-      return;
+      journal.stats.bds_offers_error = (err as Error).message.slice(0, 200);
+      if (offers) throw err;
+      return null;
     }
-  }
+  };
+  const checked = sat && (await sync(sat, offers ? undefined : 0));
+  if (checked) journal.stats.bds_offers = checked;
   if (failed) throw failed;
-  if (ctx.cfg.mode === "offers") return; // черновиков нет: темы не добираются
-  ctx.journal.stats.picked = pick(ctx.db, ctx.cfg);
+  if (offers) return; // черновиков нет: темы не добираются
+  if (sat && !checked) return;
+  journal.stats.picked = pick(db, cfg);
+  if (sat && checked) {
+    const sent = await sync(sat);
+    if (!sent) return;
+    journal.stats.bds_offers = {
+      ...checked,
+      ...sent,
+      bds: checked.bds + sent.bds,
+      returned: checked.returned + sent.returned,
+    };
+  }
   writeFileSync(join(ctx.stateDir, SELECTED_AT), nowIso());
 }
 
@@ -570,7 +609,7 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
     journal.stats.prefilter = prefilter(db, cfg);
   },
   async select(ctx) {
-    await selectStep(ctx, await pgQuery(optionalSecret("SAT_DB_URL")));
+    await selectStep(ctx, await satQuery());
   },
   async draft(ctx) {
     const { db, cfg, journal, manualDir } = ctx;
@@ -645,7 +684,7 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
         needText.length + paywalled.length >= MAX_UNREADABLE_PER_RUN
       )
         break;
-      if (!pick(db, cfg).length) break;
+      if (!(await pickFree(ctx, await satQuery()))?.length) break;
     }
     if (needText.length) journal.stats.need_author_text = needText;
     if (paywalled.length) journal.stats.medium_paywall = paywalled;
@@ -700,7 +739,7 @@ const run: Record<AnyStep, (ctx: Ctx) => Promise<void>> = {
       try {
         if (await finish(ctx.gateDeps, d, slugOf(d.dir))) continue;
         standStuck(ctx, d.candidate_id);
-        dropExhausted(ctx, d.candidate_id);
+        await dropExhausted(ctx, d.candidate_id, await satQuery());
       } catch (err) {
         errorOf(ctx, "revise", d.candidate_id, err);
       }
@@ -982,11 +1021,7 @@ async function relinkCommand(
   );
   if (apply) {
     journal.stats.relinked = written;
-    await journal.close(
-      await pgQuery(optionalSecret("SAT_DB_URL")),
-      0,
-      failed ? `relink: ошибок ${failed}` : null,
-    );
+    await journal.close(await satQuery(), 0, failed ? `relink: ошибок ${failed}` : null);
   }
   return failed ? 1 : 0;
 }
@@ -1063,7 +1098,7 @@ export async function main(argv: string[]): Promise<number> {
   for (const id of accepted) journal.touch(id);
   if (accepted.length) journal.stats.accepted = accepted;
   if ((TIMER_COMMANDS as readonly string[]).includes(command) || command === "sync") {
-    sweepExhausted({ db, cfg, ids: [], journal });
+    await sweepExhausted({ db, cfg, ids: [], journal }, await satQuery());
     if (optionalSecret("WP_URL")) {
       const baseUrl = readSecret("WP_URL");
       const wp = createWp({ baseUrl });
@@ -1092,7 +1127,7 @@ export async function main(argv: string[]): Promise<number> {
   if (command === "note") {
     // Прогон без работы (пропуск обёрткой): запись в журнал хаба, чтобы сторож видел причину.
     const note = createJournal(db, cfg, "note");
-    await note.close(await pgQuery(optionalSecret("SAT_DB_URL")), 0, rest.join(" ") || "note");
+    await note.close(await satQuery(), 0, rest.join(" ") || "note");
     return 0;
   }
   const draftCommand = DRAFT_COMMANDS[command as DraftCommand] as readonly AnyStep[] | undefined;
@@ -1200,7 +1235,7 @@ export async function main(argv: string[]): Promise<number> {
   journal.stats.cost_usd = Math.round(llm.spent() * 1000) / 1000;
   const errs = journal.stats.errors as string[] | undefined;
   const journaled = await journal.close(
-    await pgQuery(optionalSecret("SAT_DB_URL")),
+    await satQuery(),
     llm.spent(),
     error ?? (errs?.join("; ").slice(0, 500) || null),
   );

@@ -549,7 +549,7 @@ test("правка сломала код: число платных вызово
   );
   for (let i = 0; i < cfg.gates.maxRevisionsTotal; i++) revised.run();
   for (let tick = 0; tick < 20; tick++) {
-    sweepExhausted({ db, cfg, ids: [], journal });
+    await sweepExhausted({ db, cfg, ids: [], journal }, null);
     if (tick % 2 === 0) await gate(d, draft, "s1");
     else {
       await finish(d, draft, "s1");
@@ -582,12 +582,12 @@ test("последняя правка прервалась на повторе: 
   const status = () =>
     (db.prepare("SELECT status FROM candidates WHERE id = 5").get() as { status: string }).status;
   await assert.rejects(finish(d, draft, "s1"), BudgetExceeded);
-  sweepExhausted({ db, cfg, ids: [], journal });
+  await sweepExhausted({ db, cfg, ids: [], journal }, null);
   assert.equal(status(), "gate_failed", "потолок выбран оборванной правкой");
   assert.ok(existsSync(join(dir, ".work", "revise.cut")));
   for (let i = 0; i < 5 && status() !== "rejected"; i++) {
     await assert.rejects(finish(d, draft, "s1"), BudgetExceeded);
-    sweepExhausted({ db, cfg, ids: [], journal });
+    await sweepExhausted({ db, cfg, ids: [], journal }, null);
   }
   assert.equal(status(), "rejected");
   assert.equal(revisionsDone(db, 5), cfg.gates.maxRevisionsTotal + 2);
@@ -603,7 +603,7 @@ test("черновик без run.sh с выбранным потолком пр
   for (let i = 0; i < cfg.gates.maxRevisionsTotal; i++) revised.run();
   assert.equal(await gate(deps(db, {}), { candidate_id: 5, dir }, "s1").then((r) => r.ok), false);
   const journal = { stats: {} as Record<string, unknown> };
-  sweepExhausted({ db, cfg, ids: [], journal });
+  await sweepExhausted({ db, cfg, ids: [], journal }, null);
   const st = db.prepare("SELECT status FROM candidates WHERE id = 5").get() as { status: string };
   assert.equal(st.status, "rejected");
   assert.equal((journal.stats.dropped as unknown[]).length, 1);
@@ -650,7 +650,7 @@ test("тема без run.sh: правка без него не принимае
   const before = readFileSync(join(dir, "s1.html"), "utf8");
   const journal = { stats: {} as Record<string, unknown> };
   for (let tick = 0; tick < 10; tick++) {
-    sweepExhausted({ db, cfg, ids: [], journal });
+    await sweepExhausted({ db, cfg, ids: [], journal }, null);
     const { status } = db.prepare("SELECT status FROM candidates WHERE id = 5").get() as {
       status: string;
     };

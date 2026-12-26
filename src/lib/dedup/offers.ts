@@ -105,19 +105,23 @@ export async function syncBdsOffers(
   /** Сколько новых предложений за вызов; 0 — только сверить решения. */
   bdsPerRun = cfg.select.bdsPerRun,
 ): Promise<OfferStats> {
-  const { bdsMinRelevance, bdsMinDepth } = cfg.select;
+  const { bdsMinRelevance, bdsMinDepth, minRelevance, minDepth } = cfg.select;
   const stats: OfferStats = { offered: 0, queued: 0, pending: 0, bds: 0, returned: 0 };
   await closeTaken(db, query, stats);
   await dropHeld(db, query, stats);
+  // Спутник сверяет всё, что может взять в черновик, а не только темы от порога предложений: материал с низкой оценкой
+  // мог предложить другой сайт, и пока карточка у BDS, тема ждёт. В режиме offers черновиков нет, сверять такие незачем.
+  const drafts = cfg.mode === "offers" ? 0 : 1;
   const rows = db
     .prepare(
       `SELECT id, url_hash, url, source_id, kind, title, summary, score_relevance, score_depth, score_reason, status
          FROM candidates
         WHERE status = 'bds_offer'
-           OR (status = 'new' AND score_relevance >= ? AND score_depth >= ?)
+           OR (status = 'new' AND ((score_relevance >= ? AND score_depth >= ?)
+                                   OR (? AND score_relevance >= ? AND score_depth >= ?)))
         ORDER BY score_relevance + score_depth DESC, published DESC`,
     )
-    .all(bdsMinRelevance, bdsMinDepth) as Row[];
+    .all(bdsMinRelevance, bdsMinDepth, drafts, minRelevance, minDepth) as Row[];
   if (rows.length === 0) return stats;
 
   const res = (await query(OFFER_SELECT_SQL, [rows.map((r) => r.url_hash)])) as {
@@ -137,6 +141,14 @@ export async function syncBdsOffers(
 
   for (const r of rows) {
     const offer = known.get(r.url_hash);
+    if (!offer && !(r.score_relevance >= bdsMinRelevance && r.score_depth >= bdsMinDepth)) {
+      // До порога предложений не дотягивает, и другой сайт её не предлагал (или строку снесли руками): обычный отбор.
+      if (r.status !== "new") {
+        setStatus.run("new", r.id);
+        stats.returned++;
+      }
+      continue;
+    }
     if (!offer) {
       // Ещё не предлагали (или строку снесли руками): предложить, не больше bdsPerRun за отбор.
       // Сверх лимита — очередь: статус bds_offer без строки, спутник её не берёт, предложит следующий отбор.
