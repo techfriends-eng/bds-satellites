@@ -1,12 +1,22 @@
 name: ci
+# На main gate идёт раз в сутки и по кнопке, а не после каждого слияния:
+# тот же код уже проверен в PR. Новый пуш в PR снимает прежний прогон.
 on:
-  push:
-    branches: [main]
   pull_request:
+  schedule:
+    - cron: "40 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   gate:
-    runs-on: ubuntu-latest
+    # Метка своего раннера: bds-light, VM gittest01 (bds-agent-hub ops/ci/runner/README.md). Без CI_RUNNER_GATE
+    # действует CI_ON_GITTEST01, без обеих переменных gate идёт на GitHub.
+    runs-on: ${{ vars.CI_RUNNER_GATE || (vars.CI_ON_GITTEST01 == 'on' && 'bds-ci') || 'ubuntu-latest' }}
+    timeout-minutes: 20
     steps:
       # Вся история: gitleaks видит и секрет, добавленный и удалённый внутри одного PR.
       - uses: actions/checkout@v4
